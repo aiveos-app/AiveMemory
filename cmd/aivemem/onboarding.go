@@ -18,11 +18,22 @@ import (
 	"github.com/aiveos-app/aivememory/pkg/client"
 )
 
-func initialize(path, dataDir string) error {
+func initialize(path, dataDir string, ifNeeded bool) error {
 	if path == "" {
 		var err error
 		path, err = config.DefaultFile()
 		if err != nil {
+			return err
+		}
+	}
+	if ifNeeded {
+		info, err := os.Stat(path)
+		switch {
+		case err == nil && info.Mode().IsRegular():
+			return nil
+		case err == nil:
+			return fmt.Errorf("configuration must be a regular file: %s", path)
+		case !errors.Is(err, os.ErrNotExist):
 			return err
 		}
 	}

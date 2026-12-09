@@ -379,6 +379,61 @@ func TestBackupRestoreAndPurgedMetadata(t *testing.T) {
 	}
 }
 
+func TestBackupExistingPreservesPreUpgradeSchema(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	source := filepath.Join(dir, "memory.db")
+	destination := filepath.Join(dir, "snapshot.db")
+	if snapshot, err := BackupExisting(ctx, source, destination, 5000); err != nil || snapshot != nil {
+		t.Fatalf("missing database: %+v %v", snapshot, err)
+	}
+	if _, err := os.Stat(source); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("backup touched absent source: %v", err)
+	}
+	db, err := sql.Open("sqlite", dsn(source, "rwc", 5000, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	migration, err := migrations.ReadFile("migrations/001_core.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		"PRAGMA journal_mode=WAL",
+		string(migration),
+		fmt.Sprintf("PRAGMA application_id=%d", applicationID),
+		"PRAGMA user_version=1",
+		"CREATE TABLE installer_fixture (value TEXT)",
+		"INSERT INTO installer_fixture VALUES ('committed in WAL')",
+	} {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot, err := BackupExisting(ctx, source, destination, 5000)
+	if err != nil || snapshot == nil || snapshot.SchemaVersion != 1 || snapshot.Size == 0 {
+		t.Fatalf("snapshot: %+v %v", snapshot, err)
+	}
+	if _, err := os.Stat(destination + ".sha256.json"); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{source, destination} {
+		if schema, err := checkFile(ctx, path); err != nil || schema != 1 {
+			t.Fatalf("%s schema: %d %v", path, schema, err)
+		}
+	}
+	copied, err := sql.Open("sqlite", dsn(destination, "ro", 5000, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer copied.Close()
+	var value string
+	if err := copied.QueryRowContext(ctx, "SELECT value FROM installer_fixture").Scan(&value); err != nil || value != "committed in WAL" {
+		t.Fatalf("snapshot omitted WAL changes: %q %v", value, err)
+	}
+}
+
 func TestBatchRollbackAndSecretProtection(t *testing.T) {
 	s, _ := openTest(t)
 	valid := draft(memory.Scope{Kind: "user"}, "Cross-platform deployment check ERR_DEP_1956")

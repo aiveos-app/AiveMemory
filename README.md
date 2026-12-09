@@ -6,18 +6,21 @@ HTTP 使用 [Gin](https://github.com/gin-gonic/gin)。stdio 和 Streamable HTTP 
 
 ## 独立安装与启动
 
-解压对应 Windows、macOS 或 Linux 的发行包，将 `aivemem` 或 `aivemem.exe` 加入 PATH。也可以从源码构建。 [发行与校验](docs/releases.md)
-
-使用 Go 1.25 或更新版本构建。Windows 下可将输出名改为 `aivemem.exe`。
+**Linux / macOS**
 
 ```sh
-CGO_ENABLED=0 go build -trimpath -tags=nomsgpack -o aivemem ./cmd/aivemem
+curl -fsSL https://github.com/aiveos-app/aivememory/releases/latest/download/aivemem-install.sh | sh
 ```
 
-`init` 在当前用户配置目录创建配置和管理员凭据文件。服务默认监听 `127.0.0.1:24810`。另开终端执行 `status` 和创建项目。
+**Windows PowerShell**
+
+```powershell
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/aiveos-app/aivememory/releases/latest/download/aivemem-install.ps1').RawContentStream.ToArray())))
+```
+
+重复运行同一条命令即可升级。安装器自动选架构、校验下载并初始化首次安装的配置。安装后运行 `aivemem serve`，服务默认监听 `127.0.0.1:24810`。 [安装目录、升级备份与手动安装](docs/releases.md)
 
 ```sh
-aivemem init
 aivemem serve
 ```
 
@@ -67,4 +70,4 @@ AiveOS 社区版连接运行时 `1.2.0` 并开启记忆总开关后，Agent 工�
 - 管理员可用 `aivemem export --output memory.jsonl --yes` 导出当前记忆和来源。导出期间如果继续写入，使用 SQLite 快照满足完整一致性及恢复需求。
 - 归档保留历史。永久删除清理当前库中的内容、索引及由其派生的记录。由用户管理的历史快照也需要按保留策略处置。
 
-[HTTP 与 AiveOS 接入](docs/integration.md) · [验证与复现](docs/validation.md) · [第三方来源](THIRD_PARTY_NOTICES.md)
+[HTTP 与 AiveOS 接入](docs/integration.md) · [验证与复现](docs/validation.md) · [第三方来源](THIRD_PARTY_NOTICES.zh-CN.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)

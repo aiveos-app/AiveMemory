@@ -49,6 +49,10 @@ jobs:
           test "$(go env GOOS)/$(go env GOARCH)" = "${{ matrix.os }}/${{ matrix.arch }}"
           go test -cover ./...
           go vet ./...
+      - name: Test shell installer
+        if: matrix.os != 'windows'
+        shell: bash
+        run: sh scripts/test-install-sh.sh
       - name: Build and checksum
         shell: bash
         run: |
@@ -84,6 +88,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
@@ -100,4 +105,15 @@ jobs:
           test "${#archives[@]}" -eq 6
           test "${#checksums[@]}" -eq 6
           (cd release && sha256sum -c -- *.sha256)
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${archives[@]}" "${checksums[@]}"
+          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          for installer in aivemem-install.sh aivemem-install.ps1; do
+            sed "s|https://github.com/aiveos-app/aivememory|$base|g" "scripts/$installer" > "release/$installer"
+          done
+          sed -e "s|@RELEASE_BASE@|$base|g" -e "s|@RELEASE_TAG@|$GITHUB_REF_NAME|g" .github/release-install.md > "$RUNNER_TEMP/release-notes.md"
+          channel=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            channel+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${channel[@]}" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" "${archives[@]}" "${checksums[@]}" \
+            release/aivemem-install.sh release/aivemem-install.ps1

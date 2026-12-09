@@ -76,6 +76,41 @@ func (s *Store) Backup(ctx context.Context, path string) (BackupInfo, error) {
 	return s.backup(ctx, path, nil)
 }
 
+// BackupExisting takes a pre-upgrade snapshot without applying migrations to
+// the source. A nil snapshot and nil error mean no database existed.
+func BackupExisting(ctx context.Context, source, destination string, timeoutMS int) (*BackupInfo, error) {
+	if destination == "" {
+		return nil, fmt.Errorf("%w: backup destination required", memory.ErrInvalid)
+	}
+	source, err := filepath.Abs(source)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(source)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: database path must name a regular file", memory.ErrInvalid)
+	}
+	// VACUUM INTO needs to write its destination. SQLite's ro mode keeps
+	// the source read-only without applying query_only to the destination.
+	db, err := sql.Open("sqlite", dsn(source, "ro", timeoutMS, false))
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	snapshot, err := (&Store{db: db, path: source}).Backup(ctx, destination)
+	if err != nil {
+		return nil, err
+	}
+	return &snapshot, nil
+}
+
 // BackupForUser permits the server's administrator to snapshot only a database
 // exclusively owned by their principal. The local CLI can snapshot the entire database.
 func (s *Store) BackupForUser(ctx context.Context, p memory.Principal, path string) (BackupInfo, error) {

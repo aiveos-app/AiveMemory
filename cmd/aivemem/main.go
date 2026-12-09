@@ -27,7 +27,7 @@ import (
 	"github.com/aiveos-app/aivememory/pkg/client"
 )
 
-var version = "1.3.0"
+var version = "1.3.1"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -67,13 +67,14 @@ func run(ctx context.Context, args []string) error {
 	var (
 		query, project, kind, input, output, listen, decision, reason, jobType *string
 		name, id, capabilities                                                 *string
-		confirm                                                                *bool
+		confirm, ifNeeded, ifExists                                            *bool
 		revision                                                               *int64
 	)
 	switch command {
 	case "init":
+		ifNeeded = fs.Bool("if-needed", false, "reuse an existing configuration file")
 		fs.Usage = func() {
-			fmt.Fprintln(fs.Output(), "Usage: aivemem init [--config path] [--data-dir path]")
+			fmt.Fprintln(fs.Output(), "Usage: aivemem init [--config path] [--data-dir path] [--if-needed]")
 			fs.PrintDefaults()
 		}
 	case "project":
@@ -114,6 +115,7 @@ func run(ctx context.Context, args []string) error {
 	case "backup":
 		output = fs.String("output", "", "new SQLite snapshot file")
 		confirm = fs.Bool("yes", false, "confirm snapshot destination")
+		ifExists = fs.Bool("if-exists", false, "snapshot the existing database without migrating it, or skip when absent")
 	case "restore":
 		input = fs.String("input", "", "SQLite snapshot file with integrity manifest")
 		confirm = fs.Bool("yes", false, "confirm restoration to a new database")
@@ -138,7 +140,7 @@ func run(ctx context.Context, args []string) error {
 		if len(positionals) > 0 {
 			return fmt.Errorf("init accepts options only")
 		}
-		return initialize(*cfgPath, *dataDir)
+		return initialize(*cfgPath, *dataDir, *ifNeeded)
 	}
 	if *cfgPath == "" {
 		*cfgPath, err = localConfigFile(*dataDir, *address)
@@ -179,6 +181,13 @@ func run(ctx context.Context, args []string) error {
 				return fmt.Errorf("--input is required")
 			}
 			return store.Restore(ctx, *input, c.DBPath())
+		}
+		if command == "backup" && *ifExists {
+			info, err := store.BackupExisting(ctx, c.DBPath(), *output, c.Database.BusyTimeoutMS)
+			if err != nil || info == nil {
+				return err
+			}
+			return printJSON(info)
 		}
 		if command == "doctor" {
 			if _, err := os.Stat(c.DBPath()); err != nil {

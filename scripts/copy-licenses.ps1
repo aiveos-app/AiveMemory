@@ -2,7 +2,7 @@ param([Parameter(Mandatory)] [string] $Output)
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $target = (New-Item -ItemType Directory -Path $Output -Force).FullName
-Copy-Item -LiteralPath (Join-Path $repo 'LICENSE'), (Join-Path $repo 'THIRD_PARTY_NOTICES.md') -Destination $target
+Copy-Item -LiteralPath (Join-Path $repo 'LICENSE'), (Join-Path $repo 'THIRD_PARTY_NOTICES.md'), (Join-Path $repo 'THIRD_PARTY_NOTICES.zh-CN.md') -Destination $target
 Push-Location -LiteralPath $repo
 try {
     $modules = go list -tags=nomsgpack -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}|{{.Version}}|{{.Dir}}{{end}}{{end}}' ./cmd/aivemem |
