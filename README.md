@@ -6,16 +6,18 @@ HTTP 使用 [Gin](https://github.com/gin-gonic/gin)。stdio 和 Streamable HTTP 
 
 ## 独立安装与启动
 
+体验 `main` 分支的更新时，请从带 `Pre-release` 标记的版本页面复制安装命令。以下命令适用于最新正式版。 [下载版本](https://github.com/aidreamwin/AiveMemory/releases)
+
 **Linux / macOS**
 
 ```sh
-curl -fsSL https://github.com/aiveos-app/aivememory/releases/latest/download/aivemem-install.sh | sh
+curl -fsSL 'https://github.com/aidreamwin/AiveMemory/releases/latest/download/aivemem-install.sh' | sh
 ```
 
 **Windows PowerShell**
 
 ```powershell
-& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/aiveos-app/aivememory/releases/latest/download/aivemem-install.ps1').RawContentStream.ToArray())))
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/aidreamwin/AiveMemory/releases/latest/download/aivemem-install.ps1').RawContentStream.ToArray())))
 ```
 
 重复运行同一条命令即可升级。安装器自动选架构、校验下载并初始化首次安装的配置。安装后运行 `aivemem serve`，服务默认监听 `127.0.0.1:24810`。 [安装目录、升级备份与手动安装](docs/releases.md)

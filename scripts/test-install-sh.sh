@@ -100,6 +100,7 @@ EOF_AIVEMEM
 make_asset v1.3.0 linux amd64
 make_asset v1.4.0 linux amd64
 make_asset v1.5.0 linux amd64
+make_asset v1.5.0-preview.1 linux amd64
 make_asset v1.4.0 darwin arm64
 make_asset v1.5.0 darwin amd64
 sh -n "$installer"
@@ -137,4 +138,17 @@ TEST_OS=Darwin TEST_ARCH=x86_64 TEST_ROSETTA=1 AIVEMEM_INSTALL_DIR="$scratch/ros
 [ "$("$scratch/rosetta/bin/aivemem" version)" = "aivemem 1.4.0" ]
 TEST_OS=Darwin TEST_ARCH=x86_64 AIVEMEM_INSTALL_DIR="$scratch/intel/bin" AIVEMEM_VERSION=v1.5.0 sh "$installer"
 [ "$("$scratch/intel/bin/aivemem" version)" = "aivemem 1.5.0" ]
+
+preview_installer=$scratch/aivemem-install-preview.sh
+sed "s/^default_tag=''$/default_tag='v1.5.0-preview.1'/" "$installer" > "$preview_installer"
+TEST_TAG=v9.9.9 sh "$preview_installer"
+[ "$("$AIVEMEM_INSTALL_DIR/aivemem" version)" = "aivemem 1.5.0-preview.1" ]
+[ "$(cat "$AIVEMEM_CONFIG")" = "config 1.3.0" ]
+set -- "$AIVEMEM_BACKUP_DIR"/*/memory.db
+[ "$#" -eq 2 ]
+for backup in "$@"; do
+    cmp "$backup" "$TEST_STATE"
+done
+TEST_TAG=v9.9.9 AIVEMEM_VERSION=v1.4.0 sh "$preview_installer"
+[ "$("$AIVEMEM_INSTALL_DIR/aivemem" version)" = "aivemem 1.4.0" ]
 printf 'POSIX installer smoke passed.\n'

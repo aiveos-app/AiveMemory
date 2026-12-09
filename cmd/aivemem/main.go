@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/aiveos-app/aivememory/internal/api"
+	"github.com/aiveos-app/aivememory/internal/buildinfo"
 	"github.com/aiveos-app/aivememory/internal/config"
 	"github.com/aiveos-app/aivememory/internal/engine"
 	"github.com/aiveos-app/aivememory/internal/memory"
@@ -26,8 +27,6 @@ import (
 	"github.com/aiveos-app/aivememory/internal/store"
 	"github.com/aiveos-app/aivememory/pkg/client"
 )
-
-var version = "1.3.1"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -50,7 +49,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	command := args[0]
 	if command == "version" {
-		fmt.Println("aivemem " + version)
+		fmt.Println("aivemem " + buildinfo.Version)
 		return nil
 	}
 	if command == "connect" {

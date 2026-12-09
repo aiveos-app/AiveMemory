@@ -36,7 +36,8 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Release archive failed' }
     }
     $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-    "$hash  $([IO.Path]::GetFileName($archive))" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
+    $checksum = "$hash  $([IO.Path]::GetFileName($archive))`n"
+    [IO.File]::WriteAllText("$archive.sha256", $checksum, [Text.Encoding]::ASCII)
     $archive
 } finally {
     $resolvedScratch = (Resolve-Path -LiteralPath $scratch.FullName).Path

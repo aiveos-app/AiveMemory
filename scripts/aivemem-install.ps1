@@ -1,6 +1,9 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 
+# The release workflow fills this in for preview installers.
+$defaultVersion = ''
+
 function Get-NativeArchitecture {
     $processor = Get-CimInstance -ClassName Win32_Processor -Property Architecture -ErrorAction SilentlyContinue |
         Select-Object -First 1
@@ -20,8 +23,9 @@ function Get-NativeArchitecture {
     }
 }
 
-function Get-ReleaseVersion([uri] $Repository) {
+function Get-ReleaseVersion([uri] $Repository, [string] $DefaultVersion) {
     $version = $env:AIVEMEM_VERSION
+    if (-not $version) { $version = $DefaultVersion }
     if (-not $version) {
         $latestUrl = $Repository.AbsoluteUri.TrimEnd('/') + '/releases/latest'
         $response = Invoke-WebRequest -Uri $latestUrl -UseBasicParsing -UserAgent 'AiveMemory-Installer' -TimeoutSec 60
@@ -128,7 +132,7 @@ if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
 $repo = if ($env:AIVEMEM_RELEASE_BASE) {
     [uri] $env:AIVEMEM_RELEASE_BASE
 } else {
-    [uri] 'https://github.com/aiveos-app/aivememory'
+    [uri] 'https://github.com/aidreamwin/AiveMemory'
 }
 if (-not $repo.IsAbsoluteUri -or ($repo.Scheme -ne 'https' -and -not ($repo.Scheme -eq 'http' -and $repo.IsLoopback)) -or
     $repo.UserInfo -or $repo.Query -or $repo.Fragment) {
@@ -154,7 +158,7 @@ try {
     if ($PSVersionTable.PSEdition -eq 'Desktop') {
         [Net.ServicePointManager]::SecurityProtocol = $originalProtocol -bor [Net.SecurityProtocolType]::Tls12
     }
-    $version = Get-ReleaseVersion $repo
+    $version = Get-ReleaseVersion $repo $defaultVersion
     $installedVersion = if (Test-Path -LiteralPath $destination -PathType Leaf) { Read-BinaryVersion $destination }
     $sourceBinary = $destination
 

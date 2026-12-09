@@ -40,14 +40,16 @@ download() {
     curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 180 --retry 2 "$@"
 }
 
-release_base=${AIVEMEM_RELEASE_BASE:-https://github.com/aiveos-app/aivememory}
+release_base=${AIVEMEM_RELEASE_BASE:-https://github.com/aidreamwin/AiveMemory}
 release_base=${release_base%/}
 case "$release_base" in
     https://*) ;;
     *) fail 'AIVEMEM_RELEASE_BASE must be an HTTPS release repository URL.' ;;
 esac
 
-tag=${AIVEMEM_VERSION:-}
+# The release workflow fills this in for preview installers.
+default_tag=''
+tag=${AIVEMEM_VERSION:-$default_tag}
 if [ -z "$tag" ]; then
     release_url=$(download -o /dev/null -w '%{url_effective}' "$release_base/releases/latest") ||
         fail 'Could not find the latest stable release.'

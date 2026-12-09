@@ -35,6 +35,8 @@ jobs:
             os: darwin
             arch: arm64
     runs-on: ${{ matrix.runner }}
+    outputs:
+      release_tag: ${{ steps.build.outputs.release_tag }}
     env:
       CGO_ENABLED: '0'
       GOFLAGS: -mod=readonly -tags=nomsgpack
@@ -54,11 +56,26 @@ jobs:
         shell: bash
         run: sh scripts/test-install-sh.sh
       - name: Build and checksum
+        id: build
         shell: bash
         run: |
+          release_tag=
+          ldflags="-s -w"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            case "$GITHUB_REF" in
+              refs/heads/main)
+                base_version=$(sed -n 's/^var Version = "\([0-9.]*\)"[[:space:]]*$/\1/p' internal/buildinfo/version.go)
+                [[ "$base_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+                release_tag="v$base_version-preview.$GITHUB_RUN_ID"
+                ldflags+=" -X github.com/aiveos-app/aivememory/internal/buildinfo.Version=${release_tag#v}"
+                ;;
+              refs/tags/v*) release_tag="$GITHUB_REF_NAME" ;;
+            esac
+          fi
           bin="aivemem-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}"
-          go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$bin" ./cmd/aivemem
+          go build -trimpath -buildvcs=false -ldflags="$ldflags" -o "$bin" ./cmd/aivemem
           "./$bin" version
+          printf 'release_tag=%s\n' "$release_tag" >> "$GITHUB_OUTPUT"
           if command -v sha256sum >/dev/null; then
             sha256sum "$bin" > "$bin.sha256"
           else
@@ -70,19 +87,21 @@ jobs:
           path: |
             aivemem-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}
             aivemem-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}.sha256
-      - name: Package tagged release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+      - name: Package release
+        if: steps.build.outputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ steps.build.outputs.release_tag }}
         shell: pwsh
-        run: ./scripts/package-release.ps1 -Binary "./aivemem-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}" -Version $env:GITHUB_REF_NAME.Substring(1)
+        run: ./scripts/package-release.ps1 -Binary "./aivemem-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}" -Version $env:RELEASE_TAG.Substring(1)
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: steps.build.outputs.release_tag != ''
         with:
           name: release-${{ matrix.os }}-${{ matrix.arch }}
           path: release/*
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: needs.smoke.outputs.release_tag != ''
     needs: smoke
     runs-on: ubuntu-latest
     permissions:
@@ -97,6 +116,7 @@ jobs:
       - name: Publish archives and checksums
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.smoke.outputs.release_tag }}
         shell: bash
         run: |
           shopt -s nullglob
@@ -106,14 +126,34 @@ jobs:
           test "${#checksums[@]}" -eq 6
           (cd release && sha256sum -c -- *.sha256)
           base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          for installer in aivemem-install.sh aivemem-install.ps1; do
-            sed "s|https://github.com/aiveos-app/aivememory|$base|g" "scripts/$installer" > "release/$installer"
-          done
-          sed -e "s|@RELEASE_BASE@|$base|g" -e "s|@RELEASE_TAG@|$GITHUB_REF_NAME|g" .github/release-install.md > "$RUNNER_TEMP/release-notes.md"
+          default_version=
           channel=()
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
-            channel+=(--prerelease)
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            default_version="$RELEASE_TAG"
+            channel=(--prerelease --latest=false)
           fi
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${channel[@]}" \
-            --notes-file "$RUNNER_TEMP/release-notes.md" "${archives[@]}" "${checksums[@]}" \
-            release/aivemem-install.sh release/aivemem-install.ps1
+          sed -e "s|https://github.com/aidreamwin/AiveMemory|$base|g" \
+            -e "s|^default_tag=''$|default_tag='$default_version'|" \
+            scripts/aivemem-install.sh > release/aivemem-install.sh
+          sed -e "s|https://github.com/aidreamwin/AiveMemory|$base|g" \
+            -e "s|^\\\$defaultVersion = ''$|\$defaultVersion = '$default_version'|" \
+            scripts/aivemem-install.ps1 > release/aivemem-install.ps1
+          sed -e "s|@RELEASE_BASE@|$base|g" -e "s|@RELEASE_TAG@|$RELEASE_TAG|g" \
+            .github/release-install.md > "$RUNNER_TEMP/release-notes.md"
+          tag_args=(--verify-tag)
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            tag_args=(--target "$GITHUB_SHA")
+          fi
+          assets=("${archives[@]}" "${checksums[@]}" release/aivemem-install.sh release/aivemem-install.ps1)
+          draft=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)
+          case "$draft" in
+            false) printf '%s is already published.\n' "$RELEASE_TAG" ;;
+            true)
+              gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
+              gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false "${channel[@]}"
+              ;;
+            *)
+              gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "${tag_args[@]}" "${channel[@]}" \
+                --generate-notes --notes-file "$RUNNER_TEMP/release-notes.md" "${assets[@]}"
+              ;;
+          esac
