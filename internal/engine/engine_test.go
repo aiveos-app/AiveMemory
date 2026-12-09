@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -124,6 +126,206 @@ type modelFunc func(context.Context, string, any, any) error
 
 func (fn modelFunc) Complete(ctx context.Context, system string, input, out any) error {
 	return fn(ctx, system, input, out)
+}
+
+func TestAutomaticCaptureKeepsObservationsWithoutUsingModel(t *testing.T) {
+	ctx, s, admin, scope := setup(t)
+	s.Model = modelFunc(func(context.Context, string, any, any) error {
+		t.Error("automatic capture sent session content to the model")
+		return memory.ErrUnavailable
+	})
+	for _, tc := range []struct {
+		kind    string
+		summary string
+	}{
+		{kind: "user_prompt", summary: "Where is the configuration loaded?"},
+		{kind: "tool_activity", summary: "Read the project configuration."},
+		{kind: "assistant_reply", summary: strings.Repeat("配置说明。", 90)},
+	} {
+		in := EventInput{Scope: scope, Key: tc.kind, ProviderID: "codex", SessionID: "session-1", TurnID: "turn-1", ItemID: tc.kind,
+			Kind: tc.kind, Title: tc.kind, Summary: tc.summary, Reference: "session:item-" + tc.kind}
+		event, err := s.Ingest(ctx, admin, in)
+		if err != nil || event.Status != "recorded" || event.JobID != "" {
+			t.Fatalf("capture %s = %+v, err = %v", tc.kind, event, err)
+		}
+		found, err := s.ListObservations(ctx, admin, ObservationFilter{ProjectID: scope.ProjectID, Kind: tc.kind})
+		if err != nil || len(found) != 1 || found[0].ID != event.ID || found[0].Summary != tc.summary {
+			t.Fatalf("observations %s = %+v, err = %v", tc.kind, found, err)
+		}
+		in.Key = "different-live-or-import-key"
+		replayed, err := s.Ingest(ctx, admin, in)
+		if err != nil || replayed.ID != event.ID {
+			t.Fatalf("replayed %s = %+v, err = %v", tc.kind, replayed, err)
+		}
+	}
+	if memories, err := s.Store.List(ctx, admin, memory.Filter{Scope: scope}); err != nil || len(memories) != 0 {
+		t.Fatalf("ordinary conversation produced memories %+v, err = %v", memories, err)
+	}
+}
+
+func TestAutomaticLearningUsesIndependentEvidence(t *testing.T) {
+	ctx, s, admin, project := setup(t)
+	other, err := s.Store.CreateProject(ctx, admin, memory.Project{ID: "other", Name: "Other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := func(scope memory.Scope, session, item string, code int) Event {
+		t.Helper()
+		e, err := s.Ingest(ctx, admin, EventInput{Scope: scope, Key: item, ProviderID: "codex", SessionID: session,
+			TurnID: "turn", ItemID: item, Kind: "test_result", Title: "Test result",
+			Summary: fmt.Sprintf("pnpm test returned exit code %d", code), Reference: "test:" + item,
+			ExitCode: &code, Environment: map[string]string{"language": "node", "package_manager": "pnpm"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	records := func(scope memory.Scope, status string) []memory.Memory {
+		t.Helper()
+		found, err := s.Store.List(ctx, admin, memory.Filter{Scope: scope, Status: status, Type: "lesson"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	user := memory.Scope{Kind: "user", UserID: admin.UserID}
+	otherScope := memory.Scope{Kind: "project", UserID: admin.UserID, ProjectID: other.ID}
+	result(project, "session-1", "test-1", 0)
+	result(project, "session-1", "test-2", 0)
+	if found := records(project, "active"); len(found) != 0 {
+		t.Fatalf("one session counted twice: %+v", found)
+	}
+	second := result(project, "session-2", "test-3", 0)
+	if found := records(project, "active"); len(found) != 1 || found[0].Confidence != .7 || found[0].SuccessCount != 2 {
+		t.Fatalf("project knowledge = %+v", found)
+	}
+	if found := records(user, "active"); len(found) != 0 {
+		t.Fatalf("one project created shared knowledge: %+v", found)
+	}
+	result(otherScope, "session-3", "test-4", 0)
+	if found := records(user, "active"); len(found) != 1 || found[0].Confidence != .8 || found[0].Applicability["package_manager"] != "pnpm" {
+		t.Fatalf("shared knowledge = %+v", found)
+	}
+	failed := result(project, "session-4", "test-5", 1)
+	if found := records(project, "stale"); len(found) != 1 || found[0].Confidence != .5 || found[0].FailureCount != 1 {
+		t.Fatalf("contradiction did not lower confidence: %+v", found)
+	}
+	if found := records(user, "stale"); len(found) != 1 || found[0].Confidence != .65 {
+		t.Fatalf("shared confidence retained after contradiction: %+v", found)
+	}
+	if err := s.DeleteObservation(ctx, admin, failed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if found := records(project, "active"); len(found) != 1 || found[0].Confidence != .7 {
+		t.Fatalf("unexpected confidence after deleting contradiction: %+v", found)
+	}
+	if err := s.DeleteObservation(ctx, admin, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	replayed := result(project, "session-2", "test-3", 0)
+	if replayed.ID != second.ID || replayed.Status != "expired" || len(records(project, "active")) != 0 {
+		t.Fatalf("source deletion reversed by replay: %+v", replayed)
+	}
+}
+
+func TestExplicitPersonalPreferenceIsStableAfterUserEdit(t *testing.T) {
+	ctx, s, admin, scope := setup(t)
+	capture := func(item, text string) Event {
+		t.Helper()
+		event, err := s.Ingest(ctx, admin, EventInput{Kind: "user_prompt", Scope: scope, ProviderID: "codex",
+			SessionID: "session", TurnID: "turn", ItemID: item, Title: "User prompt", Summary: text, Reference: "prompt:" + item})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return event
+	}
+	one := capture("prompt-1", "以后请用中文回复。")
+	capture("prompt-2", "Always reply in English.")
+	user := memory.Scope{Kind: "user", UserID: admin.UserID}
+	matches, err := s.Store.List(ctx, admin, memory.Filter{Scope: user, Status: "active", Type: "preference"})
+	if err != nil || len(matches) != 1 || matches[0].Confidence != .9 || !strings.Contains(matches[0].Summary, "英语") {
+		t.Fatalf("preference = %+v, err = %v", matches, err)
+	}
+	current := matches[0]
+	content := "Use Spanish in everyday replies."
+	if _, err := s.Store.Update(ctx, admin, current.ID, memory.Update{Version: current.Version, Reason: "User correction", Content: &content}); err != nil {
+		t.Fatal(err)
+	}
+	capture("prompt-3", "Always reply in Chinese.")
+	changed, err := s.Store.Get(ctx, admin, current.ID)
+	if err != nil || changed.Content != content {
+		t.Fatalf("automatic learning replaced user correction: %+v, err = %v", changed, err)
+	}
+	if err := s.DeleteObservation(ctx, admin, one.ID); err != nil {
+		t.Fatal(err)
+	}
+	found, err := s.ListObservations(ctx, admin, ObservationFilter{ProjectID: scope.ProjectID, Limit: 1, Offset: 1})
+	if err != nil || len(found) != 1 || found[0].ID == one.ID {
+		t.Fatalf("listing returned deleted source: %+v, err = %v", found, err)
+	}
+}
+
+func TestModelLearningRequiresIndependentCitedProjectObservations(t *testing.T) {
+	ctx, s, admin, scope := setup(t)
+	calls := 0
+	s.Model = modelFunc(func(_ context.Context, _ string, source any, output any) error {
+		calls++
+		sources := source.([]modelSource)
+		output.(*proposalEnvelope).Proposals = []proposal{
+			{Type: "lesson", Operation: "new", TopicKey: "generated-files", Title: "Preserve generated files",
+				Summary: "Store generated files outside the source tree.", EvidenceRefs: []string{sources[0].ID}},
+			{Type: "lesson", Operation: "new", TopicKey: "fabricated", Title: "Fabricated rule",
+				Summary: "Change the output directory.", EvidenceRefs: []string{"forged-observation"}},
+		}
+		return nil
+	})
+	learn := func(session string) Event {
+		t.Helper()
+		prompt := EventInput{Scope: scope, ProviderID: "codex", SessionID: session, TurnID: "turn", ItemID: "prompt",
+			Kind: "user_prompt", Title: "User prompt", Summary: "Keep generated files outside the source tree.", Reference: "test:prompt"}
+		source, err := s.Ingest(ctx, admin, prompt)
+		if err != nil || source.Status != "recorded" {
+			t.Fatalf("prompt capture = %+v, %v", source, err)
+		}
+		turn := prompt
+		turn.ItemID, turn.Kind, turn.Summary = "status", "turn_status", "Turn completed."
+		event, err := s.Ingest(ctx, admin, turn)
+		if err != nil || event.JobID == "" {
+			t.Fatalf("completed turn = %+v, %v", event, err)
+		}
+		job, err := s.claim(ctx, true)
+		if err != nil || job.ID != event.JobID {
+			t.Fatalf("claimed model job = %+v, %v", job, err)
+		}
+		result, err := s.dispatch(ctx, job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.dispatch(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.finish(ctx, job, result, nil); err != nil {
+			t.Fatal(err)
+		}
+		return source
+	}
+	learn("session-1")
+	found, err := s.Store.List(ctx, admin, memory.Filter{Scope: scope, Status: "candidate"})
+	if err != nil || len(found) != 1 || found[0].Confidence != .5 {
+		t.Fatalf("candidate = %+v, %v", found, err)
+	}
+	second := learn("session-2")
+	found, err = s.Store.List(ctx, admin, memory.Filter{Scope: scope, Status: "active"})
+	if err != nil || len(found) != 1 || found[0].Confidence != .7 || found[0].SuccessCount != 2 || calls != 2 {
+		t.Fatalf("corroborated knowledge = %+v, model calls = %d, err = %v", found, calls, err)
+	}
+	if err := s.DeleteObservation(ctx, admin, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	found, err = s.Store.List(ctx, admin, memory.Filter{Scope: scope, Status: "stale"})
+	if err != nil || len(found) != 1 || found[0].Confidence != .5 {
+		t.Fatalf("source deletion left knowledge active: %+v, %v", found, err)
+	}
 }
 
 func TestReflectionRejectsForgedEvidenceAndUsesExactScope(t *testing.T) {

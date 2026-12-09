@@ -34,10 +34,9 @@ type Config struct {
 	LLM       Endpoint `toml:"llm"`
 	Rerank    Endpoint `toml:"rerank"`
 	Learning  struct {
-		Enabled                 bool `toml:"enabled"`
-		RequireEvidence         bool `toml:"require_evidence"`
-		CandidateReviewRequired bool `toml:"candidate_review_required"`
-		MaxInputTokens          int  `toml:"max_input_tokens"`
+		Enabled         bool `toml:"enabled"`
+		RequireEvidence bool `toml:"require_evidence"`
+		MaxInputTokens  int  `toml:"max_input_tokens"`
 	} `toml:"learning"`
 	Maintenance struct {
 		Enabled           bool `toml:"enabled"`
@@ -105,7 +104,7 @@ func Defaults() Config {
 	c.Embedding = Endpoint{Provider: "openai-compatible", BaseURL: "http://127.0.0.1:8080/v1", Model: "qwen3-embedding-0.6b", Pooling: "last-token", Dimension: 512, BatchSize: 16, TimeoutMS: 20000, APIKeyEnv: "AIVEMEM_EMBEDDING_API_KEY", MaxRunes: 4000}
 	c.LLM = Endpoint{Provider: "openai-compatible", BaseURL: "http://127.0.0.1:8081/v1", TimeoutMS: 60000, APIKeyEnv: "AIVEMEM_LLM_API_KEY", MaxRunes: 24000}
 	c.Rerank = Endpoint{Provider: "http", BaseURL: "http://127.0.0.1:8082/v1", TimeoutMS: 1000, APIKeyEnv: "AIVEMEM_RERANK_API_KEY", MaxRunes: 4000}
-	c.Learning.Enabled, c.Learning.RequireEvidence, c.Learning.CandidateReviewRequired, c.Learning.MaxInputTokens = true, true, true, 8000
+	c.Learning.Enabled, c.Learning.RequireEvidence, c.Learning.MaxInputTokens = true, true, 8000
 	c.Maintenance.Enabled, c.Maintenance.IntervalHours, c.Maintenance.MaxMemoriesPerRun = true, 24, 200
 	c.Skills.CandidateGeneration, c.Skills.RequireReview = true, true
 	c.Jobs.Workers, c.Jobs.QueueLimit = 2, 1000
@@ -154,8 +153,8 @@ func (c Config) Validate() error {
 		!in(c.Maintenance.IntervalHours, 1, 168) || !in(c.Maintenance.MaxMemoriesPerRun, 1, 1000) {
 		return fmt.Errorf("server, database, retrieval, jobs, learning or maintenance limits are outside their supported ranges")
 	}
-	if !c.Learning.RequireEvidence || !c.Learning.CandidateReviewRequired || !c.Skills.RequireReview || c.Skills.AutoInstall {
-		return fmt.Errorf("evidence and manual review are required, and skills.auto_install must be false")
+	if !c.Learning.RequireEvidence || !c.Skills.RequireReview || c.Skills.AutoInstall {
+		return fmt.Errorf("learning evidence and skill review are required, and skills.auto_install must be false")
 	}
 	if c.Auth.UserID == "" || c.Auth.AdminTokenEnv == "" || len(c.Auth.Profiles) > 64 {
 		return fmt.Errorf("invalid authentication configuration")

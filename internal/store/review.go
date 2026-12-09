@@ -361,15 +361,19 @@ func (s *Store) Delete(ctx context.Context, p memory.Principal, id string, versi
 		if m.Version != version {
 			return memory.ErrConflict
 		}
-		cte := `WITH RECURSIVE affected(id) AS (VALUES(?) UNION SELECT r.memory_id FROM memory_relations r JOIN affected a ON a.id=r.target_id WHERE r.kind='derived_from') `
-		// Compute the closure before cascades remove the relations that connect it.
-		if _, err := tx.ExecContext(ctx, cte+`DELETE FROM memory_fts WHERE rowid IN (SELECT m.rowid FROM memories m JOIN affected a ON a.id=m.id)`, id); err != nil {
-			return err
-		}
-		if err := AuditTx(ctx, tx, p, "memory.delete", id); err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, cte+`DELETE FROM memories WHERE id IN (SELECT id FROM affected)`, id)
-		return err
+		return deleteMemory(ctx, tx, p, id, "memory.delete")
 	})
+}
+
+func deleteMemory(ctx context.Context, tx *sql.Tx, p memory.Principal, id, action string) error {
+	cte := `WITH RECURSIVE affected(id) AS (VALUES(?) UNION SELECT r.memory_id FROM memory_relations r JOIN affected a ON a.id=r.target_id WHERE r.kind='derived_from') `
+	// Compute the closure before cascades remove the relations that connect it.
+	if _, err := tx.ExecContext(ctx, cte+`DELETE FROM memory_fts WHERE rowid IN (SELECT m.rowid FROM memories m JOIN affected a ON a.id=m.id)`, id); err != nil {
+		return err
+	}
+	if err := AuditTx(ctx, tx, p, action, id); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, cte+`DELETE FROM memories WHERE id IN (SELECT id FROM affected)`, id)
+	return err
 }

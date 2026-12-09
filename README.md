@@ -6,12 +6,12 @@
 [![Go 1.25+](https://img.shields.io/badge/go-1.25%2B-00ADD8.svg)](go.mod)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-AiveMemory 是本地优先、MIT 开源的 AI Agent 记忆服务。它让 Claude Code、Codex、OpenCode、AiveOS 和自建 Agent 在同一项目中复用经过审核的经验，例如项目约定、踩坑记录和已确认的修复方式，减少重复摸索和上下文丢失。记忆保存在本机 SQLite，全文检索可离线运行。
+AiveMemory 是本地优先、MIT 开源的 AI Agent 记忆服务。它让 Claude Code、Codex、OpenCode、AiveOS 和自建 Agent 复用有证据的项目约定、个人偏好和通用经验，减少重复摸索和上下文丢失。记忆保存在本机 SQLite，全文检索可离线运行。
 
 ## 为什么选择 AiveMemory
 
 - **本地优先**：记忆、来源和审核记录都保存在本机，不依赖云端服务。
-- **先审核，后召回**：新经验先成为候选，管理员审核通过后才参与召回；修订、理由和证据会随记忆保留。
+- **自动学习**：AiveOS 提交的脱敏会话记录可直接查看。内核从证据中学习，符合条件的经验自动生效，保留来源、理由和修订记录。
 - **项目内共享**：同一项目的多个授权 Runner 和 Agent 复用同一份经验，同时支持 Runner、Agent 和会话级隔离。
 - **离线可用**：全文匹配和技术标识符匹配无需模型，启用 Embedding 后再叠加向量召回。
 - **接入简单**：CLI、MCP、HTTP、OpenAPI 和 Go SDK 均可接入，Claude Code 可显式开启工作区 Hook。

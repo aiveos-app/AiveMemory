@@ -50,6 +50,7 @@ type Query struct {
 }
 
 type Hit struct {
+	topicKey      string
 	ID            string            `json:"id"`
 	Revision      int64             `json:"revision"`
 	Type          string            `json:"type"`
@@ -184,7 +185,7 @@ func (s *Service) search(ctx context.Context, p memory.Principal, q Query, useMo
 }
 
 func hit(m memory.Memory, matches []string) Hit {
-	h := Hit{ID: m.ID, Revision: m.Version, Type: m.Type, Title: m.Title, Summary: m.Summary, Scope: m.Scope, Confidence: m.Confidence, Applicability: m.Applicability, Matches: matches}
+	h := Hit{topicKey: m.TopicKey, ID: m.ID, Revision: m.Version, Type: m.Type, Title: m.Title, Summary: m.Summary, Scope: m.Scope, Confidence: m.Confidence, Applicability: m.Applicability, Matches: matches}
 	for _, e := range m.Evidence[:min(len(m.Evidence), 4)] {
 		h.Evidence = append(h.Evidence, Citation{ID: e.ID, Kind: e.Kind, Reference: e.Reference})
 	}

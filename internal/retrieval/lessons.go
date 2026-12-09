@@ -18,11 +18,12 @@ const (
 )
 
 type LessonContextQuery struct {
-	ProjectID   string `json:"project_id"`
-	Query       string `json:"query,omitempty"`
-	DirectoryID string `json:"directory_id,omitempty"`
-	RunnerID    string `json:"runner_id,omitempty"`
-	ProviderID  string `json:"provider_id,omitempty"`
+	ProjectID     string            `json:"project_id"`
+	Query         string            `json:"query,omitempty"`
+	DirectoryID   string            `json:"directory_id,omitempty"`
+	RunnerID      string            `json:"runner_id,omitempty"`
+	ProviderID    string            `json:"provider_id,omitempty"`
+	Applicability map[string]string `json:"applicability,omitempty"`
 }
 
 type LessonReference struct {
@@ -36,7 +37,7 @@ type LessonContext struct {
 	Items []LessonReference `json:"items"`
 }
 
-// ProjectLessons selects short references for an authorized project's first turn.
+// ProjectLessons selects scoped references for an authorized project's first turn.
 func (s *Service) ProjectLessons(ctx context.Context, p memory.Principal, q LessonContextQuery) (LessonContext, error) {
 	out := LessonContext{Items: []LessonReference{}}
 	if !p.Can("memory:read") {
@@ -64,12 +65,29 @@ func (s *Service) ProjectLessons(ctx context.Context, p memory.Principal, q Less
 			return out, err
 		}
 	}
-	result, err := s.search(ctx, p, Query{Query: query, Scope: scope, Type: "lesson", Limit: 12}, false)
+	result, err := s.search(ctx, p, Query{Query: query, Scope: scope, Type: "lesson", Limit: 12, Applicability: q.Applicability}, false)
 	if err != nil {
 		return out, err
 	}
+	hits := result.Hits
+	userScope := memory.Scope{Kind: "user", UserID: p.UserID}
+	if p.Allows(userScope) {
+		userHits, err := s.userLessons(ctx, p, query, scope, userScope, q.Applicability)
+		if err != nil {
+			return out, err
+		}
+		if len(userHits) > 0 && len(hits) >= lessonContextMaxItems {
+			// Leave one item for relevant reusable guidance or a personal preference.
+			combined := make([]Hit, 0, len(hits)+len(userHits))
+			combined = append(combined, hits[0], hits[1], userHits[0])
+			combined = append(combined, hits[2:]...)
+			hits = append(combined, userHits[1:]...)
+		} else {
+			hits = append(hits, userHits...)
+		}
+	}
 	budget := lessonContextMaxBytes
-	for _, hit := range result.Hits {
+	for _, hit := range hits {
 		if len(hit.Conflicts) > 0 {
 			continue
 		}
@@ -93,6 +111,57 @@ func (s *Service) ProjectLessons(ctx context.Context, p memory.Principal, q Less
 		}
 	}
 	return out, nil
+}
+
+func (s *Service) userLessons(ctx context.Context, p memory.Principal, query string, project, user memory.Scope, applicability map[string]string) ([]Hit, error) {
+	var candidates []Hit
+	preferences, err := s.Store.List(ctx, p, memory.Filter{
+		Scope: user, Type: "preference", Status: memory.Active, Limit: 4, Applicability: applicability,
+	})
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	for _, preference := range preferences {
+		if (preference.ValidFrom != nil && preference.ValidFrom.After(now)) ||
+			(preference.ValidUntil != nil && !preference.ValidUntil.After(now)) {
+			continue
+		}
+		// List intentionally shows memories with labels in the management UI.
+		// Automatic context requires every label to be satisfied.
+		if len(applicability) == 0 && len(preference.Applicability) != 0 {
+			continue
+		}
+		candidates = append(candidates, hit(preference, []string{"preference"}))
+	}
+	if len(applicability) != 0 {
+		result, err := s.search(ctx, p, Query{Query: query, Scope: user, Type: "lesson", Limit: 8, Applicability: applicability}, false)
+		if err != nil {
+			return nil, err
+		}
+		for _, h := range result.Hits {
+			if len(h.Applicability) != 0 {
+				candidates = append(candidates, h)
+			}
+		}
+	}
+	topics := make([]string, 0, len(candidates))
+	for _, h := range candidates {
+		if h.topicKey != "" {
+			topics = append(topics, h.topicKey)
+		}
+	}
+	overridden, err := s.Store.ActiveKnowledgeTopics(ctx, p, project, topics, applicability)
+	if err != nil {
+		return nil, err
+	}
+	hits := candidates[:0]
+	for _, h := range candidates {
+		if !overridden[h.topicKey] && len(h.Conflicts) == 0 {
+			hits = append(hits, h)
+		}
+	}
+	return hits, nil
 }
 
 func lessonSearchTerms(query string) string {

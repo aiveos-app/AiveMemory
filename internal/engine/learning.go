@@ -43,6 +43,10 @@ func validLabels(values map[string]string) bool {
 	return true
 }
 
+func automaticCaptureEvent(kind string) bool {
+	return kind == "user_prompt" || kind == "tool_activity" || kind == "assistant_reply" || kind == "turn_status"
+}
+
 func (s *Service) Ingest(ctx context.Context, p memory.Principal, in EventInput) (Event, error) {
 	if !p.Can("events:write") || (!p.Admin && p.RunnerID == "") {
 		return Event{}, memory.ErrForbidden
@@ -102,10 +106,18 @@ func (s *Service) Ingest(ctx context.Context, p memory.Principal, in EventInput)
 	case "compaction", "approval":
 		shouldExtract = false
 	default:
-		return Event{}, fmt.Errorf("%w: unsupported event kind", memory.ErrInvalid)
+		if !automaticCaptureEvent(in.Kind) {
+			return Event{}, fmt.Errorf("%w: unsupported event kind", memory.ErrInvalid)
+		}
+		shouldExtract = in.Kind == "turn_status" && in.Summary == "Turn completed." && s.Model != nil && scope.Kind == "project"
 	}
 	if in.Kind != "test_result" && in.ExitCode != nil {
 		return Event{}, memory.ErrInvalid
+	}
+	if shouldExtract && in.Kind != "turn_status" {
+		if claim, _ := identifyClaim(in); claim.Topic != "" {
+			shouldExtract = false
+		}
 	}
 	eventKey := in.Key
 	in.Key = ""
@@ -114,8 +126,8 @@ func (s *Service) Ingest(ctx context.Context, p memory.Principal, in EventInput)
 	directoryID := in.DirectoryID
 	in.DirectoryID = ""
 	canonicalDigest := digest(in)
-	if eventKey == "" {
-		eventKey = canonicalDigest
+	if eventKey == "" || automaticCaptureEvent(in.Kind) {
+		eventKey = digest([5]string{in.ProviderID, in.SessionID, in.TurnID, in.ItemID, in.Kind})
 	}
 
 	var out Event
@@ -153,15 +165,26 @@ func (s *Service) Ingest(ctx context.Context, p memory.Principal, in EventInput)
 		payload, _ := json.Marshal(in)
 		if _, err := tx.ExecContext(ctx, "INSERT INTO ingest_events(id,owner_id,runner_id,event_key,digest,status,payload,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?)",
 			out.ID, p.UserID, p.RunnerID, eventKey, canonicalDigest, out.Status, string(payload), out.CreatedAt.UnixMilli(),
-			out.CreatedAt.Add(7*24*time.Hour).UnixMilli()); err != nil {
+			out.CreatedAt.Add(30*24*time.Hour).UnixMilli()); err != nil {
 			return err
+		}
+		if s.LearningEnabled {
+			if err := learnFromObservation(ctx, tx, p, out.ID, in); err != nil {
+				return err
+			}
 		}
 		if out.Status == "queued" {
 			job, err := s.enqueueTx(ctx, tx, p, JobInput{Scope: scope, Type: "extract", Key: out.ID}, out.ID)
-			if err != nil {
+			if in.Kind == "turn_status" && errors.Is(err, memory.ErrUnavailable) {
+				out.Status = "recorded"
+				if _, updateErr := tx.ExecContext(ctx, "UPDATE ingest_events SET status=? WHERE id=?", out.Status, out.ID); updateErr != nil {
+					return updateErr
+				}
+			} else if err != nil {
 				return err
+			} else {
+				out.JobID = job.ID
 			}
-			out.JobID = job.ID
 		}
 		return store.AuditTx(ctx, tx, p, "event.ingest", out.ID)
 	})
@@ -246,6 +269,9 @@ func (s *Service) extract(ctx context.Context, job Job) (any, error) {
 	if input.Scope != job.Scope || !job.actor.Allows(input.Scope) {
 		return nil, memory.ErrForbidden
 	}
+	if input.Kind == "turn_status" && input.Summary == "Turn completed." {
+		return s.learnCompletedTurn(ctx, job, input)
+	}
 	observed := time.UnixMilli(created).UTC()
 	source := modelSource{ID: job.eventID, Kind: input.Kind, Title: input.Title, Summary: input.Summary,
 		Applicability: input.Environment, ExitCode: input.ExitCode}
@@ -254,6 +280,9 @@ func (s *Service) extract(ctx context.Context, job Job) (any, error) {
 		TurnID: input.TurnID, ItemID: input.ItemID, Kind: input.Kind, Reference: input.Reference, Digest: checksum, ObservedAt: observed,
 	}
 	var out proposalEnvelope
+	if automaticCaptureEvent(input.Kind) {
+		return map[string]any{"memory_ids": []string{}}, nil
+	}
 	if s.Model == nil && (input.Kind == "correction" || input.Kind == "decision") {
 		out.Proposals = []proposal{{Type: "decision", Title: input.Title, Summary: input.Summary, Content: input.Summary,
 			TopicKey: "event-" + job.eventID, Applicability: input.Environment, EvidenceRefs: []string{source.ID},

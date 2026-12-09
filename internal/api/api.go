@@ -114,6 +114,14 @@ func (a *API) Handler() *gin.Engine {
 	v1.GET("/profile", func(c *gin.Context) { c.JSON(200, principal(c)) })
 	v1.GET("/status", a.status)
 	v1.POST("/events", a.ingest)
+	v1.GET("/observations", a.listObservations)
+	v1.DELETE("/observations/:id", func(c *gin.Context) {
+		if err := a.Engine.DeleteObservation(c.Request.Context(), principal(c), c.Param("id")); err != nil {
+			fail(c, err)
+			return
+		}
+		c.Status(http.StatusNoContent)
+	})
 	v1.POST("/memories", bind(a.Store.Create, 201))
 	v1.GET("/memories", func(c *gin.Context) {
 		f, err := filterQuery(c)
@@ -273,6 +281,32 @@ func (a *API) ingest(c *gin.Context) {
 	send(c, 202, out, err)
 }
 
+func (a *API) listObservations(c *gin.Context) {
+	limit, offset, ok := pagination(c, 30, 100)
+	if !ok {
+		return
+	}
+	items, err := a.Engine.ListObservations(c.Request.Context(), principal(c), engine.ObservationFilter{
+		ProjectID: c.Query("project_id"), RunnerID: c.Query("runner_id"), SessionID: c.Query("session_id"),
+		Kind: c.Query("kind"), Query: c.Query("query"), Limit: limit + 1, Offset: offset,
+	})
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	out := struct {
+		responseList[engine.Observation]
+		HasMore    bool `json:"has_more"`
+		NextOffset int  `json:"next_offset,omitempty"`
+	}{responseList: listOf(items)}
+	if len(items) > limit {
+		out.Items = items[:limit]
+		out.HasMore = true
+		out.NextOffset = offset + limit
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 func (a *API) status(c *gin.Context) {
 	p := principal(c)
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
@@ -281,7 +315,10 @@ func (a *API) status(c *gin.Context) {
 		fail(c, memory.ErrUnavailable)
 		return
 	}
-	result := gin.H{"status": "ready", "database": "ok"}
+	result := gin.H{
+		"status": "ready", "database": "ok", "automatic_capture": true, "observations": true,
+		"automatic_learning": a.Engine.LearningEnabled,
+	}
 	if !p.Admin {
 		c.JSON(200, result)
 		return

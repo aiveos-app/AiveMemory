@@ -55,7 +55,6 @@ allow_remote = false
 [learning]
 enabled = true
 require_evidence = true
-candidate_review_required = true
 max_input_tokens = 8000
 
 [maintenance]
