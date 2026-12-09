@@ -8,6 +8,77 @@ fail() {
     exit 1
 }
 
+systemd_argument() {
+    printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"]/\\&/g; s/%/%%/g')"
+}
+
+start_systemd_service() {
+    user_id=$(id -u)
+    if [ "$(loginctl show-user "$user_id" --property=Linger --value 2>/dev/null)" != yes ]; then
+        if ! loginctl --no-ask-password enable-linger "$user_id"; then
+            sudo loginctl enable-linger "$user_id" || fail 'Could not enable boot startup for the installing user.'
+        fi
+    fi
+    export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$user_id}"
+    unit_dir=$config_home/systemd/user
+    mkdir -p "$unit_dir"
+    unit=$(mktemp "$unit_dir/.aivemem.service.XXXXXXXXXX")
+    {
+        printf '[Unit]\nDescription=AiveMemory\n\n[Service]\n'
+        printf 'ExecStart=:/bin/sh -c '
+        systemd_argument 'cd "$1" && shift && exec "$@"'
+        for arg in aivemem "$work_dir" "$target" serve "$@"; do
+            printf ' '
+            systemd_argument "$arg"
+        done
+        printf '\nRestart=on-failure\nRestartSec=5s\n\n[Install]\nWantedBy=default.target\n'
+    } > "$unit"
+    mv -f "$unit" "$unit_dir/aivemem.service"
+    attempts=0
+    until systemctl --user daemon-reload; do
+        attempts=$((attempts + 1))
+        [ "$attempts" -lt 5 ] || fail 'Could not reload the systemd user manager.'
+        sleep 1
+    done
+    systemctl --user enable "$unit_dir/aivemem.service" || fail 'Could not enable aivemem.service at boot.'
+    systemctl --user restart aivemem.service || fail 'Could not start aivemem.service.'
+    printf 'Boot startup enabled for aivemem.service.\n'
+}
+
+plist_string() {
+    printf '    <string>%s</string>\n' "$(printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')"
+}
+
+start_launchd_service() {
+    label=com.aiveos.aivemem.$(id -u)
+    plist=$staging/$label.plist
+    service_path=/Library/LaunchDaemons/$label.plist
+    {
+        printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+            '<plist version="1.0">' '<dict>'
+        printf '    <key>Label</key>\n'
+        plist_string "$label"
+        printf '    <key>UserName</key>\n'
+        plist_string "$(id -un)"
+        printf '    <key>WorkingDirectory</key>\n'
+        plist_string "$work_dir"
+        printf '    <key>ProgramArguments</key>\n    <array>\n'
+        for arg in "$target" serve "$@"; do
+            plist_string "$arg"
+        done
+        printf '%s\n' '    </array>' '    <key>RunAtLoad</key><true/>' '    <key>KeepAlive</key><true/>' '</dict>' '</plist>'
+    } > "$plist"
+    plutil -lint -- "$plist" || fail 'Could not validate the AiveMemory launch daemon.'
+    sudo install -o root -g wheel -m 0644 "$plist" "$service_path" || fail 'Could not install the AiveMemory launch daemon.'
+    if sudo launchctl print "system/$label" >/dev/null 2>&1; then
+        sudo launchctl bootout "system/$label" || fail 'Could not stop the previous AiveMemory launch daemon.'
+    fi
+    sudo launchctl enable "system/$label" || fail 'Could not enable the AiveMemory launch daemon at boot.'
+    sudo launchctl bootstrap system "$service_path" || fail 'Could not start the AiveMemory launch daemon.'
+    printf 'Boot startup enabled for %s.\n' "$label"
+}
+
 case "$(uname -s)" in
     Linux) platform=linux ;;
     Darwin) platform=darwin ;;
@@ -27,6 +98,25 @@ esac
 for tool in curl tar awk; do
     command -v "$tool" >/dev/null 2>&1 || fail "Install $tool and try again."
 done
+
+if [ "${AIVEMEM_NO_AUTOSTART:-0}" != 1 ]; then
+    case "$platform" in
+        linux)
+            command -v systemctl >/dev/null && command -v loginctl >/dev/null ||
+                fail 'Boot startup requires systemd. Set AIVEMEM_NO_AUTOSTART=1 for a manual installation.'
+            config_home=${XDG_CONFIG_HOME:-${HOME:?Set HOME.}/.config}
+            ;;
+        darwin) config_home="${HOME:?Set HOME.}/Library/Application Support" ;;
+    esac
+    work_dir=$(pwd -P)
+    config_path=${AIVEMEM_CONFIG:-$config_home/aivemem/config.toml}
+    case "$config_path" in
+        /*) ;;
+        *) config_path=$work_dir/$config_path ;;
+    esac
+else
+    config_path=${AIVEMEM_CONFIG:-}
+fi
 
 if command -v sha256sum >/dev/null 2>&1; then
     sha256() { sha256sum < "$1"; }
@@ -125,8 +215,8 @@ tar -xOzf "$staging/$archive" "$package/aivemem" > "$staged_binary" ||
 chmod 755 "$staged_binary"
 [ "$("$staged_binary" version)" = "aivemem $version" ] || fail 'The executable version did not match the release tag.'
 
-if [ -n "${AIVEMEM_CONFIG:-}" ]; then
-    set -- --config "$AIVEMEM_CONFIG"
+if [ -n "$config_path" ]; then
+    set -- --config "$config_path"
 else
     set --
 fi
@@ -162,9 +252,27 @@ fi
 [ ! -d "$target" ] || fail "$target is a directory."
 mv -f "$staged_binary" "$target" || fail "Could not install $target."
 printf 'AiveMemory %s is installed at %s\n' "$version" "$target"
-if [ "$(command -v aivemem || :)" = "$target" ]; then
-    printf 'Start AiveMemory with aivemem serve.\n'
+if [ "${AIVEMEM_NO_AUTOSTART:-0}" = 1 ]; then
+    printf 'Start AiveMemory with "%s" serve.\n' "$target"
+    printf 'Restart any running AiveMemory service to load the installed version.\n'
 else
-    printf 'Start AiveMemory with "%s" serve. Put "%s" first in PATH for the aivemem command.\n' "$target" "$install_dir"
+    if [ -n "${AIVEMEM_DATA_DIR:-}" ]; then
+        set -- "$@" --data-dir "$AIVEMEM_DATA_DIR"
+    fi
+    if [ -n "${AIVEMEM_LISTEN:-}" ]; then
+        set -- "$@" --listen "$AIVEMEM_LISTEN"
+    fi
+    for arg in "$work_dir" "$target" "$@"; do
+        case "$arg" in
+            *'
+'*) fail 'Boot startup requires paths and arguments without line breaks.' ;;
+        esac
+    done
+    case "$platform" in
+        linux) start_systemd_service "$@" ;;
+        darwin) start_launchd_service "$@" ;;
+    esac
 fi
-printf 'Restart a running service that uses this executable to load the installed version.\n'
+if [ "$(command -v aivemem || :)" != "$target" ]; then
+    printf 'Put "%s" first in PATH for the aivemem command.\n' "$install_dir"
+fi

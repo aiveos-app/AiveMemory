@@ -12,12 +12,15 @@ mkdir -p "$scratch/bin" "$scratch/release"
 export PATH="$scratch/bin:$PATH"
 export AIVEMEM_RELEASE_BASE=https://fixture.invalid/aivememory
 export AIVEMEM_INSTALL_DIR="$scratch/user bin"
-export AIVEMEM_CONFIG="$scratch/config file.toml"
+export AIVEMEM_CONFIG="$scratch/config & 100%.toml"
 export AIVEMEM_BACKUP_DIR="$scratch/backups"
+export XDG_CONFIG_HOME="$scratch/config"
 export TEST_ASSETS="$scratch/release"
 export TEST_STATE="$scratch/state"
+export TEST_SERVICE="$scratch/service"
 export TEST_OS=Linux TEST_ARCH=x86_64 TEST_TAG=v1.3.0
-unset AIVEMEM_VERSION
+unset AIVEMEM_VERSION AIVEMEM_NO_AUTOSTART AIVEMEM_DATA_DIR AIVEMEM_LISTEN
+mkdir -p "$TEST_SERVICE"
 
 cat > "$scratch/bin/uname" <<'EOF_UNAME'
 #!/bin/sh
@@ -53,7 +56,52 @@ case "$url" in
     *) exit 22 ;;
 esac
 EOF_CURL
-chmod +x "$scratch/bin/uname" "$scratch/bin/sysctl" "$scratch/bin/curl"
+cat > "$scratch/bin/loginctl" <<'EOF_LOGINCTL'
+#!/bin/sh
+set -eu
+case "$1" in
+    show-user) [ ! -f "$TEST_SERVICE/linger" ] || printf 'yes\n' ;;
+    --no-ask-password)
+        [ "$2" = enable-linger ]
+        touch "$TEST_SERVICE/linger"
+        ;;
+    *) exit 1 ;;
+esac
+EOF_LOGINCTL
+
+cat > "$scratch/bin/systemctl" <<'EOF_SYSTEMCTL'
+#!/bin/sh
+set -eu
+[ "$1" = --user ]
+case "$2" in
+    daemon-reload) ;;
+    enable) [ -f "$3" ] ;;
+    restart) [ "$3" = aivemem.service ] ;;
+    *) exit 1 ;;
+esac
+printf '%s\n' "$2" >> "$TEST_SERVICE/systemctl"
+EOF_SYSTEMCTL
+
+cat > "$scratch/bin/sudo" <<'EOF_SUDO'
+#!/bin/sh
+set -eu
+case "$1 $2" in
+    'install -o')
+        shift 7
+        cp "$1" "$TEST_SERVICE/daemon.plist"
+        ;;
+    'launchctl print') [ -f "$TEST_SERVICE/launchd" ] ;;
+    'launchctl bootout') rm "$TEST_SERVICE/launchd" ;;
+    'launchctl enable') ;;
+    'launchctl bootstrap') touch "$TEST_SERVICE/launchd" ;;
+    *) exit 1 ;;
+esac
+EOF_SUDO
+
+if ! command -v plutil >/dev/null; then
+    printf '#!/bin/sh\n[ "$1" = -lint ] && [ "$2" = -- ] && [ -s "$3" ]\n' > "$scratch/bin/plutil"
+fi
+chmod +x "$scratch/bin/"*
 
 make_asset() {
     tag=$1
@@ -104,14 +152,20 @@ make_asset v1.5.0-preview.1 linux amd64
 make_asset v1.4.0 darwin arm64
 make_asset v1.5.0 darwin amd64
 sh -n "$installer"
-sh "$installer"
+AIVEMEM_DATA_DIR='relative data' AIVEMEM_LISTEN=127.0.0.1:24811 sh "$installer"
 [ "$("$AIVEMEM_INSTALL_DIR/aivemem" version)" = "aivemem 1.3.0" ]
 [ "$(cat "$AIVEMEM_CONFIG")" = "config 1.3.0" ]
+[ -f "$TEST_SERVICE/linger" ]
+[ "$(cat "$TEST_SERVICE/systemctl")" = "$(printf 'daemon-reload\nenable\nrestart\n')" ]
+unit=$XDG_CONFIG_HOME/systemd/user/aivemem.service
+grep -Fq '"--config" "'"$scratch"'/config & 100%%.toml"' "$unit"
+grep -Fq '"--data-dir" "relative data" "--listen" "127.0.0.1:24811"' "$unit"
 
 printf 'existing data\n' > "$TEST_STATE"
 TEST_TAG=v1.4.0 sh "$installer"
 [ "$("$AIVEMEM_INSTALL_DIR/aivemem" version)" = "aivemem 1.4.0" ]
 [ "$(cat "$AIVEMEM_CONFIG")" = "config 1.3.0" ]
+[ "$(grep -c '^restart$' "$TEST_SERVICE/systemctl")" -eq 2 ]
 set -- "$AIVEMEM_BACKUP_DIR"/*/memory.db
 [ "$#" -eq 1 ]
 cmp "$1" "$TEST_STATE"
@@ -134,6 +188,10 @@ fi
 
 TEST_OS=Darwin TEST_ARCH=arm64 AIVEMEM_INSTALL_DIR="$scratch/mac/bin" AIVEMEM_VERSION=v1.4.0 sh "$installer"
 [ "$("$scratch/mac/bin/aivemem" version)" = "aivemem 1.4.0" ]
+[ -f "$TEST_SERVICE/launchd" ]
+grep -Fq "<string>$(id -un)</string>" "$TEST_SERVICE/daemon.plist"
+grep -Fq '<string>'"$scratch"'/config &amp; 100%.toml</string>' "$TEST_SERVICE/daemon.plist"
+grep -Fq '<key>RunAtLoad</key><true/>' "$TEST_SERVICE/daemon.plist"
 TEST_OS=Darwin TEST_ARCH=x86_64 TEST_ROSETTA=1 AIVEMEM_INSTALL_DIR="$scratch/rosetta/bin" AIVEMEM_VERSION=v1.4.0 sh "$installer"
 [ "$("$scratch/rosetta/bin/aivemem" version)" = "aivemem 1.4.0" ]
 TEST_OS=Darwin TEST_ARCH=x86_64 AIVEMEM_INSTALL_DIR="$scratch/intel/bin" AIVEMEM_VERSION=v1.5.0 sh "$installer"
@@ -157,7 +215,9 @@ TEST_TAG=v9.9.9 AIVEMEM_VERSION=v1.4.0 sh "$preview_installer"
 
 stable_installer=$scratch/aivemem-install-stable.sh
 sed "s/^default_tag=''$/default_tag='v1.4.0'/" "$installer" > "$stable_installer"
-TEST_TAG=v9.9.9 AIVEMEM_INSTALL_DIR="$scratch/stable/bin" AIVEMEM_CONFIG="$scratch/stable-config.toml" sh "$stable_installer"
+cp "$TEST_SERVICE/systemctl" "$TEST_SERVICE/before-manual"
+AIVEMEM_NO_AUTOSTART=1 TEST_TAG=v9.9.9 AIVEMEM_INSTALL_DIR="$scratch/stable/bin" AIVEMEM_CONFIG="$scratch/stable-config.toml" sh "$stable_installer"
 [ "$("$scratch/stable/bin/aivemem" version)" = "aivemem 1.4.0" ]
 [ "$(cat "$scratch/stable-config.toml")" = "config 1.4.0" ]
+cmp "$TEST_SERVICE/before-manual" "$TEST_SERVICE/systemctl"
 printf 'POSIX installer smoke passed.\n'

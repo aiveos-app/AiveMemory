@@ -20,7 +20,7 @@ AiveMemory 是本地优先、MIT 开源的 AI Agent 记忆服务。它让 Claude
 
 ### 1. 安装
 
-支持 Windows、macOS 和 Linux 的 AMD64 / ARM64。安装器自动选择架构、校验 SHA-256，并完成首次配置。Linux / macOS 需要 `curl`、`tar`、`awk` 和 `sha256sum` 或 `shasum`；Windows 使用内置 PowerShell。
+支持 Windows、macOS 和 Linux 的 AMD64 / ARM64。安装器会校验下载、完成首次配置、启动服务并启用开机自启。Linux 需要 systemd，macOS 会用 sudo 注册服务，Windows 需要以安装账户打开管理员 PowerShell。 [安装要求](docs/releases.md)
 
 **Linux / macOS（正式版）**
 
@@ -55,13 +55,9 @@ curl -fsSL 'https://github.com/aidreamwin/AiveMemory/releases/download/latest/ai
 
 </details>
 
-### 2. 启动服务
+### 2. 检查服务
 
-```sh
-aivemem serve
-```
-
-服务默认监听 `127.0.0.1:24810`。另开终端确认状态并创建第一个项目：
+服务默认监听 `127.0.0.1:24810`。确认状态后创建第一个项目。
 
 ```sh
 aivemem status

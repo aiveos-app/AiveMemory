@@ -140,8 +140,55 @@ namespace AiveMemoryInstaller {
     }
 }
 
+function Register-AiveMemoryStartupTask([string] $Name, [string] $UserSid, [string] $Executable,
+                                       [string] $WorkingDirectory, [string[]] $Arguments) {
+    # Quote each argument using Windows command-line escaping for quotes and trailing backslashes.
+    $commandLine = ($Arguments | ForEach-Object {
+        '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+    }) -join ' '
+    $action = New-ScheduledTaskAction -Execute $Executable -Argument $commandLine -WorkingDirectory $WorkingDirectory
+    $trigger = New-ScheduledTaskTrigger -AtStartup
+    $principal = New-ScheduledTaskPrincipal -UserId $UserSid -LogonType S4U -RunLevel Limited
+    $settings = @{
+        ExecutionTimeLimit = [TimeSpan]::Zero
+        StartWhenAvailable = $true
+        AllowStartIfOnBatteries = $true
+        DontStopIfGoingOnBatteries = $true
+        MultipleInstances = 'IgnoreNew'
+        RestartCount = 3
+        RestartInterval = [TimeSpan]::FromMinutes(1)
+    }
+    $settings = New-ScheduledTaskSettingsSet @settings
+    Register-ScheduledTask -TaskName $Name -TaskPath '\' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force |
+        Out-Null
+}
+
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw 'Run this installer on Windows. Linux and macOS use aivemem-install.sh.'
+}
+$taskName = $null
+$configArguments = @()
+if ($env:AIVEMEM_NO_AUTOSTART -ne '1') {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        if (-not ([Security.Principal.WindowsPrincipal] $identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            throw 'Run PowerShell as administrator using the intended AiveMemory account to enable boot startup. Set AIVEMEM_NO_AUTOSTART=1 for a manual installation.'
+        }
+        $taskUserSid = $identity.User.Value
+    } finally {
+        $identity.Dispose()
+    }
+    $taskName = "AiveMemory-$taskUserSid"
+    $workingDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath('.')
+    $configPath = if ($env:AIVEMEM_CONFIG) {
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:AIVEMEM_CONFIG)
+    } else {
+        Join-Path $env:APPDATA 'aivemem\config.toml'
+    }
+    $configArguments = @('--config', $configPath)
+    $serveArguments = @('serve') + $configArguments
+    if ($env:AIVEMEM_DATA_DIR) { $serveArguments += @('--data-dir', $env:AIVEMEM_DATA_DIR) }
+    if ($env:AIVEMEM_LISTEN) { $serveArguments += @('--listen', $env:AIVEMEM_LISTEN) }
 }
 $repo = if ($env:AIVEMEM_RELEASE_BASE) {
     [uri] $env:AIVEMEM_RELEASE_BASE
@@ -168,6 +215,7 @@ try {
 
 $originalProtocol = [Net.ServicePointManager]::SecurityProtocol
 $stage = $null
+$resumeTask = $false
 try {
     if ($PSVersionTable.PSEdition -eq 'Desktop') {
         [Net.ServicePointManager]::SecurityProtocol = $originalProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -202,17 +250,32 @@ try {
         }
     }
 
-    & $sourceBinary init --if-needed | Out-Null
+    & $sourceBinary init @configArguments --if-needed | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'AiveMemory configuration initialization failed.' }
 
     if ($installedVersion -and $installedVersion -cne $version) {
         $backups = [IO.Directory]::CreateDirectory((Join-Path $installDirectory 'backups')).FullName
         $snapshotName = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff') + '-' + [guid]::NewGuid().ToString('N') + '.db'
         $snapshot = Join-Path $backups $snapshotName
-        & $sourceBinary backup --if-exists --output $snapshot --yes | Out-Null
+        & $sourceBinary backup @configArguments --if-exists --output $snapshot --yes | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'AiveMemory database backup failed. The installed version is still available.' }
         if (Test-Path -LiteralPath $snapshot -PathType Leaf) { Write-Host "Database backup saved to $snapshot" }
+    }
 
+    if ($taskName) {
+        $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
+        if ($task -and $task.State -in @('Running', 'Queued')) {
+            Stop-ScheduledTask -InputObject $task
+            $resumeTask = $true
+            $deadline = [DateTime]::UtcNow.AddSeconds(15)
+            while ((Get-ScheduledTask -TaskName $taskName -TaskPath '\').State -in @('Running', 'Queued')) {
+                if ([DateTime]::UtcNow -ge $deadline) { throw "Timed out stopping scheduled task $taskName." }
+                Start-Sleep -Milliseconds 200
+            }
+        }
+    }
+
+    if ($installedVersion -and $installedVersion -cne $version) {
         $previous = Join-Path $installDirectory ('.previous-' + [guid]::NewGuid().ToString('N') + '.exe')
         try {
             [IO.File]::Replace($sourceBinary, $destination, $previous)
@@ -233,12 +296,20 @@ try {
 
     if ($env:AIVEMEM_NO_PATH -ne '1') { Add-AiveMemoryPath $installDirectory }
     Write-Host "AiveMemory $version is ready at $destination."
-    if ($installedVersion -and $installedVersion -cne $version) {
+    if ($taskName) {
+        Register-AiveMemoryStartupTask $taskName $taskUserSid $destination $workingDirectory $serveArguments
+        Start-ScheduledTask -TaskName $taskName -TaskPath '\'
+        $resumeTask = $false
+        Write-Host "Boot startup enabled for scheduled task $taskName."
+    } elseif ($installedVersion -and $installedVersion -cne $version) {
         Write-Host 'Restart any running AiveMemory service to load the new version.'
     } elseif (-not $installedVersion) {
         Write-Host 'Run aivemem serve to start AiveMemory.'
     }
 } finally {
+    if ($resumeTask) {
+        Start-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Continue
+    }
     [Net.ServicePointManager]::SecurityProtocol = $originalProtocol
     $installLock.Dispose()
     if ($stage) {
