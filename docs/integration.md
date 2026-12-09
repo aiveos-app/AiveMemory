@@ -1,8 +1,10 @@
 # HTTP 与 AiveOS 接入
 
-除 `GET /healthz` 外，HTTP 请求使用 `Authorization: Bearer <token>`。管理员凭据仅配置在 Hub 或本机管理客户端。REST 错误含 `error.code`、`error.message` 和 `request_id`。无权访问的对象与不存在的对象返回相同的资源错误。冲突返回 409。集合使用 `items`，可用 `limit` 和 `offset` 分页。
+业务请求使用 `Authorization: Bearer <token>`，`GET /healthz` 可直接访问。管理员凭据仅供 Hub 和本机管理客户端使用。
 
-Gin 管理 REST 路由、认证和请求体上限。Gin 的 `/mcp` 路由在认证后调用官方 Go MCP SDK 的 `mcp.NewStreamableHTTPHandler`，stdio 子命令运行 SDK 的 `mcp.StdioTransport`。
+REST 错误返回 `error.code`、`error.message` 和 `request_id`。对象缺失或越权访问共用同一错误，冲突返回 409。集合用 `limit` 和 `offset` 分页，结果位于 `items`。
+
+Gin 处理路由、认证和请求体上限。认证后，`/mcp` 调用 Go MCP SDK 的 `mcp.NewStreamableHTTPHandler`，stdio 子命令使用 `mcp.StdioTransport`。
 
 ## HTTP 操作
 
@@ -25,16 +27,18 @@ Gin 管理 REST 路由、认证和请求体上限。Gin 的 `/mcp` 路由在认�
 | `POST /v1/skills/{id}/versions/{version}/review`、`POST /v1/skills/{id}/publish`、`POST /v1/skills/{id}/rollback` | 审核、发布和回滚 |
 | `GET /v1/audit`、`POST /v1/backup` | 审计与服务端快照任务 |
 
-搜索请求使用 `query`、`scope`、`limit` 和可选 `applicability`。从 `1.2.1` 起，可使用 `offset` 对本次检索排序后的候选结果翻页。响应的 `has_more` 表示候选中还有后续结果。上下文请求接受 `token_budget`。回传的 `degraded` 包含关闭、缺少当前索引、超时等原因。上下文的 `reference_only` 表示其内容的信任级别。
+搜索参数为 `query`、`scope`、`limit` 和可选 `applicability`。从 `1.2.1` 起，`offset` 对排序后的候选分页，`has_more` 表示还有候选。上下文请求接受 `token_budget`，响应以 `reference_only` 标明信任级别，`degraded` 列出关闭、缺少当前索引或超时等原因。
 
-首轮经验查询提交 `project_id` 和任务 `query`。内核校验项目授权，在本机 SQLite 全文和标识符索引中查找当前生效的项目经验。响应 `items` 最多含三条，每条提供 `id`、`revision`、`title` 和 `summary`。空查询、无匹配及含凭据特征的查询返回空列表。带有额外适用条件的经验可通过显式检索时提供条件来召回。
+首轮经验查询提交 `project_id` 和 `query`。内核校验项目授权，并用 SQLite 全文和标识符索引查找生效的经验。`items` 最多三条，含 `id`、`revision`、`title` 和 `summary`。空查询、无匹配或含凭据特征的查询返回空列表。检索带额外适用条件的经验时，显式传入条件。
 
 ## AiveOS 连接
 
-AiveOS 社区版的 Hub 使用私有内核凭据。Runner 通过 Hub 现有会话和 Runner 认证传输边界登记工作目录并发送脱敏事件。同一台 Runner 的同一目录默认共用项目并启用记忆。已有确认映射继续生效。Hub 以可信头部传入 `X-AiveMemory-Runner`、`X-AiveMemory-Provider`、`X-AiveMemory-Session`，并用目录 ID 约束项目事件及经验召回。直接连接内核的受限 Runner profile 使用服务器配置的身份。事件重试复用相同的幂等键。原始会话及其回放仍由 Runner 原生运行时保存。
+AiveOS 社区版 Hub 使用私有内核凭据。Runner 通过 Hub 会话和 Runner 认证登记工作目录、发送脱敏事件。同一 Runner 的同一目录默认共用项目并启用记忆，已有确认映射优先。
 
-Skill 评估由授权环境执行，并经 HTTP 提交环境、结果、来源和内容摘要。人工审核和发布绑定同一 digest。安装和启用由 AiveOS 通过 Runner 执行。
+Hub 通过可信头部传入 `X-AiveMemory-Runner`、`X-AiveMemory-Provider` 和 `X-AiveMemory-Session`，用目录 ID 限定项目事件及经验召回。直连内核的受限 Runner profile 使用服务端配置的身份。重试复用事件幂等键，原始会话和回放由 Runner 原生运行时保存。
 
-新签发的项目凭据可以在服务运行中使用和撤销。它们的作用域限定为指定项目，省略搜索范围时也会使用该项目。明文凭据仅在签发时返回。旧版 TOML 静态授权继续可用。 [外部客户端](external-clients.md) · [OpenAPI](openapi.yaml)
+授权环境执行 Skill 评估，通过 HTTP 提交环境、结果、来源和内容摘要。人工审核和发布绑定同一 digest，AiveOS 通过 Runner 安装及启用。
 
-模型服务属于独立可选组件。OpenAI 兼容 Embedding 请求使用 `/embeddings`，LLM 使用 `/chat/completions` 结构化对象。Rerank 适配器使用 `POST /rerank`，请求字段为 `model`、`query`、`documents`、`top_n`，响应使用 `results[].index` 的零基序号。同一配置中的 URL 重定向被禁用。
+项目凭据可在线签发和撤销，范围限定为绑定项目，省略搜索范围时使用该项目。明文凭据仅在签发时返回，也可使用 TOML 静态授权。 [外部客户端](external-clients.md) · [OpenAPI](openapi.yaml)
+
+可选的模型服务使用 OpenAI 兼容 `/embeddings` 和 `/chat/completions`，LLM 返回结构化对象。Rerank 发送 `POST /rerank`，请求含 `model`、`query`、`documents`、`top_n`，响应的 `results[].index` 为零基序号。模型请求禁用 URL 重定向。

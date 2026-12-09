@@ -39,3 +39,18 @@ func TestInitializeLocalConfig(t *testing.T) {
 		t.Fatal("initialization changed the existing credential")
 	}
 }
+
+func TestWildcardListenUsesLoopbackClientURL(t *testing.T) {
+	c := Defaults()
+	c.Server.Listen = "0.0.0.0:24811"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.URL(); got != "http://127.0.0.1:24811" {
+		t.Fatalf("local client URL = %q", got)
+	}
+	c.Client.URL = "https://memory.example/"
+	if got := c.URL(); got != "https://memory.example" {
+		t.Fatalf("explicit client URL = %q", got)
+	}
+}

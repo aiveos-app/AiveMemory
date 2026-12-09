@@ -79,7 +79,7 @@ func clientToken(c config.Config, tokenFile string, allowAdmin bool) (string, er
 		return token, nil
 	}
 	// Only send the locally provisioned administrator credential to its own endpoint.
-	if c.Auth.AdminTokenFile == "" || c.URL() != "http://"+c.Server.Listen {
+	if c.Auth.AdminTokenFile == "" || c.URL() != c.LocalURL() {
 		return "", nil
 	}
 	return config.ReadTokenFile(c.Auth.AdminTokenFile)

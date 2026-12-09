@@ -141,8 +141,8 @@ func Load(path string) (Config, error) {
 
 func (c Config) Validate() error {
 	host, port, err := net.SplitHostPort(c.Server.Listen)
-	if err != nil || !loopback(host) || port == "" {
-		return fmt.Errorf("server.listen must be a loopback host and port")
+	if err != nil || port == "" || (!loopback(host) && host != "0.0.0.0") {
+		return fmt.Errorf("server.listen must specify a loopback host or 0.0.0.0 and a port")
 	}
 	if c.Server.DataDir == "" || c.Database.File == "." || c.Database.File == ".." || c.Database.File == "" || strings.ContainsAny(c.Database.File, `/\:`) {
 		return fmt.Errorf("data_dir is required and database.file must be a plain file name")
@@ -193,9 +193,19 @@ func loopback(host string) bool {
 func in(v, min, max int) bool { return v >= min && v <= max }
 
 func (c Config) DBPath() string { return filepath.Join(c.Server.DataDir, c.Database.File) }
+
+// LocalURL is the HTTP endpoint for clients running on the server machine.
+func (c Config) LocalURL() string {
+	host, port, err := net.SplitHostPort(c.Server.Listen)
+	if err == nil && host == "0.0.0.0" {
+		return "http://" + net.JoinHostPort("127.0.0.1", port)
+	}
+	return "http://" + c.Server.Listen
+}
+
 func (c Config) URL() string {
 	if c.Client.URL != "" {
 		return strings.TrimRight(c.Client.URL, "/")
 	}
-	return "http://" + c.Server.Listen
+	return c.LocalURL()
 }

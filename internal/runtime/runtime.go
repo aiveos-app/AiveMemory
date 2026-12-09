@@ -74,7 +74,11 @@ func Open(c config.Config, logger *slog.Logger) (*Runtime, error) {
 }
 
 func (r *Runtime) Serve(ctx context.Context) error {
-	listener, err := net.Listen("tcp", r.Config.Server.Listen)
+	network := "tcp"
+	if host, _, _ := net.SplitHostPort(r.Config.Server.Listen); host == "0.0.0.0" {
+		network = "tcp4"
+	}
+	listener, err := net.Listen(network, r.Config.Server.Listen)
 	if err != nil {
 		return err
 	}

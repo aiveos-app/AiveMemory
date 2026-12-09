@@ -93,7 +93,7 @@ func run(ctx context.Context, args []string) error {
 			fs.PrintDefaults()
 		}
 	case "serve":
-		listen = fs.String("listen", "", "loopback listen override")
+		listen = fs.String("listen", "", "listen address override (use 0.0.0.0:24810 for all IPv4 interfaces)")
 	case "search", "context":
 		query = fs.String("query", "", "search query")
 		project = fs.String("project", "", "authorized project ID")
