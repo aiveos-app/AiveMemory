@@ -210,24 +210,27 @@ jobs:
             exit 0
           fi
 
-          state=$(gh api "repos/$repo/releases/tags/latest" --jq '[.draft, .prerelease] | @tsv' 2>/dev/null || true)
+          # The release list includes drafts and returns an empty match when the tag has no release.
+          state=$(gh api --paginate "repos/$repo/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == "latest") | [.id, .draft, .prerelease, (.immutable // false)] | @tsv')
           if [[ -z "$state" ]]; then
-            gh release create latest --repo "$repo" --target "$GITHUB_SHA" --draft \
-              --prerelease --title "Latest main build ($short_sha)" \
-              --notes-file "$RUNNER_TEMP/release-notes.md"
+            release_id=$(gh api --method POST "repos/$repo/releases" \
+              -f tag_name=latest -f target_commitish="$GITHUB_SHA" \
+              -F draft=true -F prerelease=true -f make_latest=false \
+              -f name="Latest main build ($short_sha)" \
+              -F "body=@$RUNNER_TEMP/release-notes.md" --jq .id)
           else
-            IFS=$'\t' read -r draft prerelease <<< "$state"
-            if [[ "$prerelease" != true ]]; then
-              printf 'The latest release must remain a prerelease.\n' >&2
+            IFS=$'\t' read -r release_id draft prerelease immutable <<< "$state"
+            if [[ "$draft" != true && "$prerelease" != true ]]; then
+              printf 'The release tagged latest must be a prerelease.\n' >&2
+              exit 1
+            fi
+            if [[ "$immutable" == true ]]; then
+              printf 'The release tagged latest is immutable.\n' >&2
               exit 1
             fi
           fi
-          if [[ "$(gh api "repos/$repo/releases/tags/latest" --jq '.immutable // false')" == true ]]; then
-            printf 'The latest release is immutable.\n' >&2
-            exit 1
-          fi
 
-          release_id=$(gh api "repos/$repo/releases/tags/latest" --jq .id)
           previous_version=
           installer_id=$(gh api --paginate "repos/$repo/releases/$release_id/assets" \
             --jq '.[] | select(.name == "aivemem-install.sh") | .id' | sed -n '1p')
