@@ -47,24 +47,34 @@ case "$release_base" in
     *) fail 'AIVEMEM_RELEASE_BASE must be an HTTPS release repository URL.' ;;
 esac
 
-# The release workflow fills this in for preview installers.
+# The release workflow fills these in for published installers. Programs
+# served from releases/latest/download or releases/download/latest therefore
+# install the matching release without resolving a version at run time.
 default_tag=''
-tag=${AIVEMEM_VERSION:-$default_tag}
-if [ -z "$tag" ]; then
-    release_url=$(download -o /dev/null -w '%{url_effective}' "$release_base/releases/latest") ||
-        fail 'Could not find the latest stable release.'
-    case "$release_url" in
-        "$release_base"/releases/tag/v*) tag=${release_url##*/} ;;
-        *) fail 'The latest release did not resolve to an AiveMemory version tag.' ;;
-    esac
+default_version=''
+if [ -n "${AIVEMEM_VERSION:-}" ]; then
+    version=${AIVEMEM_VERSION#v}
+    tag=v$version
+else
+    tag=$default_tag
+    version=$default_version
+    if [ -z "$tag" ]; then
+        release_url=$(download -o /dev/null -w '%{url_effective}' "$release_base/releases/latest") ||
+            fail 'Could not find the latest stable release.'
+        case "$release_url" in
+            "$release_base"/releases/tag/v*) tag=${release_url##*/} ;;
+            *) fail 'The latest release did not resolve to an AiveMemory version tag.' ;;
+        esac
+    fi
+    if [ -z "$version" ]; then
+        version=${tag#v}
+    fi
 fi
-version=${tag#v}
 case "$version" in
     ''|*[!A-Za-z0-9.-]*) fail 'Use a version such as v1.3.0.' ;;
 esac
 printf '%s\n' "$version" | awk '/^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$/ { valid=1 } END { exit !valid }' ||
     fail 'Use a version such as v1.3.0.'
-tag=v$version
 
 install_dir=${AIVEMEM_INSTALL_DIR:-${HOME:?Set HOME or AIVEMEM_INSTALL_DIR.}/.local/bin}
 case "$install_dir" in

@@ -140,7 +140,10 @@ TEST_OS=Darwin TEST_ARCH=x86_64 AIVEMEM_INSTALL_DIR="$scratch/intel/bin" AIVEMEM
 [ "$("$scratch/intel/bin/aivemem" version)" = "aivemem 1.5.0" ]
 
 preview_installer=$scratch/aivemem-install-preview.sh
-sed "s/^default_tag=''$/default_tag='v1.5.0-preview.1'/" "$installer" > "$preview_installer"
+mkdir -p "$TEST_ASSETS/latest"
+cp "$TEST_ASSETS"/v1.5.0-preview.1/* "$TEST_ASSETS/latest/"
+sed -e "s/^default_tag=''$/default_tag='latest'/" \
+    -e "s/^default_version=''$/default_version='1.5.0-preview.1'/" "$installer" > "$preview_installer"
 TEST_TAG=v9.9.9 sh "$preview_installer"
 [ "$("$AIVEMEM_INSTALL_DIR/aivemem" version)" = "aivemem 1.5.0-preview.1" ]
 [ "$(cat "$AIVEMEM_CONFIG")" = "config 1.3.0" ]
@@ -151,4 +154,10 @@ for backup in "$@"; do
 done
 TEST_TAG=v9.9.9 AIVEMEM_VERSION=v1.4.0 sh "$preview_installer"
 [ "$("$AIVEMEM_INSTALL_DIR/aivemem" version)" = "aivemem 1.4.0" ]
+
+stable_installer=$scratch/aivemem-install-stable.sh
+sed "s/^default_tag=''$/default_tag='v1.4.0'/" "$installer" > "$stable_installer"
+TEST_TAG=v9.9.9 AIVEMEM_INSTALL_DIR="$scratch/stable/bin" AIVEMEM_CONFIG="$scratch/stable-config.toml" sh "$stable_installer"
+[ "$("$scratch/stable/bin/aivemem" version)" = "aivemem 1.4.0" ]
+[ "$(cat "$scratch/stable-config.toml")" = "config 1.4.0" ]
 printf 'POSIX installer smoke passed.\n'

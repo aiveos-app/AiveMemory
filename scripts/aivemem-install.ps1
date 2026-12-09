@@ -1,7 +1,8 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 
-# The release workflow fills this in for preview installers.
+# The release workflow fills these in for published installers.
+$defaultTag = ''
 $defaultVersion = ''
 
 function Get-NativeArchitecture {
@@ -23,10 +24,18 @@ function Get-NativeArchitecture {
     }
 }
 
-function Get-ReleaseVersion([uri] $Repository, [string] $DefaultVersion) {
-    $version = $env:AIVEMEM_VERSION
-    if (-not $version) { $version = $DefaultVersion }
-    if (-not $version) {
+function Get-ReleaseInfo([uri] $Repository, [string] $DefaultTag, [string] $DefaultVersion) {
+    $explicit = $env:AIVEMEM_VERSION
+    if ($explicit) {
+        if ($explicit -cnotmatch '^v?([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?)$') {
+            throw 'Expected an AiveMemory version such as v1.4.0.'
+        }
+        $version = $Matches[1]
+        return [pscustomobject]@{ Version = $version; Tag = "v$version" }
+    }
+    $tag = $DefaultTag
+    $version = $DefaultVersion
+    if (-not $tag) {
         $latestUrl = $Repository.AbsoluteUri.TrimEnd('/') + '/releases/latest'
         $response = Invoke-WebRequest -Uri $latestUrl -UseBasicParsing -UserAgent 'AiveMemory-Installer' -TimeoutSec 60
         $resolvedUrl = if ($PSVersionTable.PSEdition -eq 'Desktop') {
@@ -39,12 +48,17 @@ function Get-ReleaseVersion([uri] $Repository, [string] $DefaultVersion) {
             -not $resolvedUrl.AbsolutePath.StartsWith($tagPrefix, [StringComparison]::Ordinal)) {
             throw 'Could not resolve the latest AiveMemory release.'
         }
-        $version = $resolvedUrl.AbsolutePath.Substring($tagPrefix.Length)
+        $tag = $resolvedUrl.AbsolutePath.Substring($tagPrefix.Length)
     }
-    if ($version -cnotmatch '^v?([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?)$') {
+    if (-not $version) {
+        if ($tag -cnotmatch '^v(.+)$') { throw 'Could not determine the AiveMemory version.' }
+        $version = $Matches[1]
+    }
+    if ($version -cnotmatch '^([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?)$') {
         throw 'Expected an AiveMemory version such as v1.4.0.'
     }
-    return $Matches[1]
+    $version = $Matches[1]
+    return [pscustomobject]@{ Version = $version; Tag = $tag }
 }
 
 function Save-ReleaseFile([string] $Url, [string] $Path) {
@@ -158,7 +172,9 @@ try {
     if ($PSVersionTable.PSEdition -eq 'Desktop') {
         [Net.ServicePointManager]::SecurityProtocol = $originalProtocol -bor [Net.SecurityProtocolType]::Tls12
     }
-    $version = Get-ReleaseVersion $repo $defaultVersion
+    $release = Get-ReleaseInfo $repo $defaultTag $defaultVersion
+    $version = $release.Version
+    $downloadTag = $release.Tag
     $installedVersion = if (Test-Path -LiteralPath $destination -PathType Leaf) { Read-BinaryVersion $destination }
     $sourceBinary = $destination
 
@@ -166,7 +182,7 @@ try {
         $architecture = Get-NativeArchitecture
         $assetName = "aivemem-$version-windows-$architecture"
         $filename = "$assetName.zip"
-        $downloadBase = $repo.AbsoluteUri.TrimEnd('/') + "/releases/download/v$version"
+        $downloadBase = $repo.AbsoluteUri.TrimEnd('/') + "/releases/download/$downloadTag"
         $stage = [IO.Directory]::CreateDirectory((Join-Path $installDirectory ('stage-' + [guid]::NewGuid().ToString('N'))))
         $zipPath = Join-Path $stage.FullName $filename
         $checksumPath = Join-Path $stage.FullName "$filename.sha256"

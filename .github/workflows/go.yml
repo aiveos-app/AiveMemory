@@ -36,7 +36,8 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     outputs:
-      release_tag: ${{ steps.build.outputs.release_tag }}
+      release_version: ${{ steps.build.outputs.release_version }}
+      release_channel: ${{ steps.build.outputs.release_channel }}
     env:
       CGO_ENABLED: '0'
       GOFLAGS: -mod=readonly -tags=nomsgpack
@@ -59,23 +60,41 @@ jobs:
         id: build
         shell: bash
         run: |
-          release_tag=
+          release_version=
+          release_channel=
           ldflags="-s -w"
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             case "$GITHUB_REF" in
               refs/heads/main)
                 base_version=$(sed -n 's/^var Version = "\([0-9.]*\)"[[:space:]]*$/\1/p' internal/buildinfo/version.go)
-                [[ "$base_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-                release_tag="v$base_version-preview.$GITHUB_RUN_ID"
-                ldflags+=" -X github.com/aiveos-app/aivememory/internal/buildinfo.Version=${release_tag#v}"
+                if [[ ! "$base_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                  printf 'internal/buildinfo/version.go must contain a version like 1.3.1.\n' >&2
+                  exit 1
+                fi
+                release_version="$base_version-preview.$GITHUB_RUN_ID"
+                release_channel=preview
                 ;;
-              refs/tags/v*) release_tag="$GITHUB_REF_NAME" ;;
+              refs/tags/v*)
+                release_version="${GITHUB_REF_NAME#v}"
+                base_version=$(sed -n 's/^var Version = "\([0-9.]*\)"[[:space:]]*$/\1/p' internal/buildinfo/version.go)
+                if [[ "$release_version" != "$base_version" ]]; then
+                  printf 'Tag %s does not match internal/buildinfo.Version %s.\n' "$GITHUB_REF_NAME" "$base_version" >&2
+                  exit 1
+                fi
+                release_channel=stable
+                ;;
             esac
+            if [[ -n "$release_version" ]]; then
+              ldflags+=" -X github.com/aiveos-app/aivememory/internal/buildinfo.Version=$release_version"
+            fi
           fi
           bin="aivemem-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}"
           go build -trimpath -buildvcs=false -ldflags="$ldflags" -o "$bin" ./cmd/aivemem
           "./$bin" version
-          printf 'release_tag=%s\n' "$release_tag" >> "$GITHUB_OUTPUT"
+          if [[ -n "$release_version" ]]; then
+            test "$("./$bin" version)" = "aivemem $release_version"
+          fi
+          printf 'release_version=%s\nrelease_channel=%s\n' "$release_version" "$release_channel" >> "$GITHUB_OUTPUT"
           if command -v sha256sum >/dev/null; then
             sha256sum "$bin" > "$bin.sha256"
           else
@@ -88,22 +107,25 @@ jobs:
             aivemem-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}
             aivemem-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}.sha256
       - name: Package release
-        if: steps.build.outputs.release_tag != ''
+        if: steps.build.outputs.release_version != ''
         env:
-          RELEASE_TAG: ${{ steps.build.outputs.release_tag }}
+          RELEASE_VERSION: ${{ steps.build.outputs.release_version }}
         shell: pwsh
-        run: ./scripts/package-release.ps1 -Binary "./aivemem-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}" -Version $env:RELEASE_TAG.Substring(1)
+        run: ./scripts/package-release.ps1 -Binary "./aivemem-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}" -Version $env:RELEASE_VERSION
       - uses: actions/upload-artifact@v4
-        if: steps.build.outputs.release_tag != ''
+        if: steps.build.outputs.release_version != ''
         with:
           name: release-${{ matrix.os }}-${{ matrix.arch }}
           path: release/*
           if-no-files-found: error
 
   publish:
-    if: needs.smoke.outputs.release_tag != ''
+    if: needs.smoke.outputs.release_version != ''
     needs: smoke
     runs-on: ubuntu-latest
+    concurrency:
+      group: publish-${{ github.repository }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -116,44 +138,131 @@ jobs:
       - name: Publish archives and checksums
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.smoke.outputs.release_tag }}
+          RELEASE_VERSION: ${{ needs.smoke.outputs.release_version }}
+          RELEASE_CHANNEL: ${{ needs.smoke.outputs.release_channel }}
         shell: bash
         run: |
+          set -euo pipefail
           shopt -s nullglob
           archives=(release/*.zip release/*.tar.gz)
           checksums=(release/*.sha256)
           test "${#archives[@]}" -eq 6
           test "${#checksums[@]}" -eq 6
           (cd release && sha256sum -c -- *.sha256)
+
           base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          default_version=
-          channel=()
-          if [[ "$RELEASE_TAG" == *-* ]]; then
-            default_version="$RELEASE_TAG"
-            channel=(--prerelease --latest=false)
+          repo="$GITHUB_REPOSITORY"
+          version="$RELEASE_VERSION"
+          if [[ "$RELEASE_CHANNEL" == stable ]]; then
+            tag="v$version"
+            default_tag="$tag"
+            default_version=
+            install_base="$base/releases/latest/download"
+            channel_label=正式版
+          else
+            tag=latest
+            default_tag=latest
+            default_version="$version"
+            install_base="$base/releases/download/latest"
+            channel_label=主分支预发行版
           fi
+
           sed -e "s|https://github.com/aidreamwin/AiveMemory|$base|g" \
-            -e "s|^default_tag=''$|default_tag='$default_version'|" \
+            -e "s|^default_tag=''$|default_tag='$default_tag'|" \
+            -e "s|^default_version=''$|default_version='$default_version'|" \
             scripts/aivemem-install.sh > release/aivemem-install.sh
           sed -e "s|https://github.com/aidreamwin/AiveMemory|$base|g" \
-            -e "s|^\\\$defaultVersion = ''$|\$defaultVersion = '$default_version'|" \
+            -e "s|^[$]defaultTag = ''$|\$defaultTag = '$default_tag'|" \
+            -e "s|^[$]defaultVersion = ''$|\$defaultVersion = '$default_version'|" \
             scripts/aivemem-install.ps1 > release/aivemem-install.ps1
-          sed -e "s|@RELEASE_BASE@|$base|g" -e "s|@RELEASE_TAG@|$RELEASE_TAG|g" \
+
+          short_sha=${GITHUB_SHA:0:12}
+          sed -e "s|@INSTALL_BASE@|$install_base|g" \
+            -e "s|@CHANNEL_LABEL@|$channel_label|g" \
+            -e "s|@RELEASE_BASE@|$base|g" \
+            -e "s|@RELEASE_TAG@|$tag|g" \
+            -e "s|@RELEASE_VERSION@|$version|g" \
+            -e "s|@RELEASE_COMMIT@|$GITHUB_SHA|g" \
+            -e "s|@RELEASE_COMMIT_SHORT@|$short_sha|g" \
             .github/release-install.md > "$RUNNER_TEMP/release-notes.md"
-          tag_args=(--verify-tag)
-          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
-            tag_args=(--target "$GITHUB_SHA")
-          fi
+
           assets=("${archives[@]}" "${checksums[@]}" release/aivemem-install.sh release/aivemem-install.ps1)
-          draft=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)
-          case "$draft" in
-            false) printf '%s is already published.\n' "$RELEASE_TAG" ;;
-            true)
-              gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
-              gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false "${channel[@]}"
-              ;;
-            *)
-              gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "${tag_args[@]}" "${channel[@]}" \
-                --generate-notes --notes-file "$RUNNER_TEMP/release-notes.md" "${assets[@]}"
-              ;;
-          esac
+
+          if [[ "$RELEASE_CHANNEL" == stable ]]; then
+            draft=$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft 2>/dev/null || true)
+            case "$draft" in
+              false) printf '%s is already published.\n' "$tag" ;;
+              true)
+                gh release upload "$tag" --repo "$repo" --clobber "${assets[@]}"
+                gh release edit "$tag" --repo "$repo" --draft=false
+                ;;
+              *)
+                gh release create "$tag" --repo "$repo" --verify-tag --generate-notes \
+                  --notes-file "$RUNNER_TEMP/release-notes.md" "${assets[@]}"
+                ;;
+            esac
+            exit 0
+          fi
+
+          main_sha=$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            printf 'Skipping %s because main has advanced.\n' "$version"
+            exit 0
+          fi
+
+          state=$(gh api "repos/$repo/releases/tags/latest" --jq '[.draft, .prerelease] | @tsv' 2>/dev/null || true)
+          if [[ -z "$state" ]]; then
+            gh release create latest --repo "$repo" --target "$GITHUB_SHA" --draft \
+              --prerelease --title "Latest main build ($short_sha)" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          else
+            IFS=$'\t' read -r draft prerelease <<< "$state"
+            if [[ "$prerelease" != true ]]; then
+              printf 'The latest release must remain a prerelease.\n' >&2
+              exit 1
+            fi
+          fi
+          if [[ "$(gh api "repos/$repo/releases/tags/latest" --jq '.immutable // false')" == true ]]; then
+            printf 'The latest release is immutable.\n' >&2
+            exit 1
+          fi
+
+          release_id=$(gh api "repos/$repo/releases/tags/latest" --jq .id)
+          previous_version=
+          installer_id=$(gh api --paginate "repos/$repo/releases/$release_id/assets" \
+            --jq '.[] | select(.name == "aivemem-install.sh") | .id' | sed -n '1p')
+          if [[ -n "$installer_id" ]]; then
+            previous_version=$(gh api -H 'Accept: application/octet-stream' \
+              "repos/$repo/releases/assets/$installer_id" |
+              sed -n "s/^default_version='\([^']*\)'$/\1/p" | sed -n '1p')
+          fi
+
+          gh release upload latest --repo "$repo" --clobber "${archives[@]}" "${checksums[@]}"
+          main_sha=$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            printf 'Skipping publication of %s because main has advanced.\n' "$version"
+            exit 0
+          fi
+          gh release upload latest --repo "$repo" --clobber release/aivemem-install.sh release/aivemem-install.ps1
+
+          keep=" $version $previous_version "
+          gh api --paginate "repos/$repo/releases/$release_id/assets" --jq '.[] | [.name, .id] | @tsv' |
+            while IFS=$'\t' read -r name id; do
+              case "$name" in
+                aivemem-*.tar.gz|aivemem-*.zip|aivemem-*.tar.gz.sha256|aivemem-*.zip.sha256) ;;
+                *) continue ;;
+              esac
+              stem=${name%.sha256}
+              asset_version=$(printf '%s\n' "$stem" | sed -n 's/^aivemem-\(.*\)-\(linux\|darwin\|windows\)-\(amd64\|arm64\)\.\(tar\.gz\|zip\)$/\1/p')
+              [[ -n "$asset_version" ]] || continue
+              case "$keep" in *" $asset_version "*) continue ;; esac
+              gh api --method DELETE "repos/$repo/releases/assets/$id" --silent || true
+            done
+
+          if gh api "repos/$repo/git/ref/tags/latest" --silent >/dev/null 2>&1; then
+            gh api --method PATCH "repos/$repo/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true --silent
+          else
+            gh api --method POST "repos/$repo/git/refs" -f ref=refs/tags/latest -f sha="$GITHUB_SHA" --silent
+          fi
+          gh release edit latest --repo "$repo" --title "Latest main build ($short_sha)" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" --draft=false --prerelease --latest=false
