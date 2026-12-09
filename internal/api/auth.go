@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/aiveos-app/aivememory/internal/config"
 	"github.com/aiveos-app/aivememory/internal/memory"
+	"github.com/aiveos-app/aivememory/internal/store"
 )
 
 type credential struct {
@@ -29,10 +32,9 @@ var agentCapabilities = []string{"memory:read", "memory:write", "memory:feedback
 func NewAuth(c config.Config) (*Auth, error) {
 	a := &Auth{}
 	seen := map[string]bool{}
-	add := func(env string, p memory.Principal) error {
-		token := os.Getenv(env)
-		if len(token) < 24 || len(token) > 512 || strings.ContainsAny(token, " \t\r\n") {
-			return fmt.Errorf("%s must contain a bearer token of at least 24 characters", env)
+	add := func(source, token string, p memory.Principal) error {
+		if !config.ValidToken(token) {
+			return fmt.Errorf("%s must contain a bearer token of at least 24 characters", source)
 		}
 		if !memory.ValidID(p.ID) || !memory.ValidID(p.UserID) || seen[p.ID] {
 			return fmt.Errorf("invalid or duplicate principal identity")
@@ -47,7 +49,11 @@ func NewAuth(c config.Config) (*Auth, error) {
 		a.credentials = append(a.credentials, credential{hash, p})
 		return nil
 	}
-	if err := add(c.Auth.AdminTokenEnv, memory.Principal{ID: "admin", UserID: c.Auth.UserID, Admin: true}); err != nil {
+	admin, err := c.AdminToken()
+	if err != nil {
+		return nil, fmt.Errorf("read administrator credential: %w", err)
+	}
+	if err := add(c.Auth.AdminTokenEnv, admin, memory.Principal{ID: "admin", UserID: c.Auth.UserID, Admin: true}); err != nil {
 		return nil, err
 	}
 	for _, profile := range c.Auth.Profiles {
@@ -69,7 +75,7 @@ func NewAuth(c config.Config) (*Auth, error) {
 		if owner == "" {
 			owner = c.Auth.UserID
 		}
-		if err := add(profile.TokenEnv, memory.Principal{
+		if err := add(profile.TokenEnv, os.Getenv(profile.TokenEnv), memory.Principal{
 			ID: profile.ID, UserID: owner, Projects: profile.Projects, RunnerID: profile.RunnerID,
 			ProviderID: profile.ProviderID, SessionID: profile.SessionID, Capabilities: capabilities,
 		}); err != nil {
@@ -79,10 +85,10 @@ func NewAuth(c config.Config) (*Auth, error) {
 	return a, nil
 }
 
-func (a *Auth) Authenticate(header string) (memory.Principal, bool) {
+func (a *Auth) Authenticate(ctx context.Context, header string, db *store.Store) (memory.Principal, error) {
 	prefix, token, ok := strings.Cut(header, " ")
-	if !ok || !strings.EqualFold(prefix, "Bearer") || len(token) < 24 || len(token) > 512 {
-		return memory.Principal{}, false
+	if !ok || !strings.EqualFold(prefix, "Bearer") || !config.ValidToken(token) {
+		return memory.Principal{}, nil
 	}
 	hash := sha256.Sum256([]byte(token))
 	var p memory.Principal
@@ -91,7 +97,14 @@ func (a *Auth) Authenticate(header string) (memory.Principal, bool) {
 			p = entry.p
 		}
 	}
-	return p, p.ID != ""
+	if p.ID != "" || !strings.HasPrefix(token, config.ProjectTokenPrefix) || len(token) != len(config.ProjectTokenPrefix)+43 {
+		return p, nil
+	}
+	p, err := db.CredentialPrincipal(ctx, hash)
+	if errors.Is(err, memory.ErrNotFound) {
+		return memory.Principal{}, nil
+	}
+	return p, err
 }
 
 func agentPrincipal(p memory.Principal) memory.Principal {

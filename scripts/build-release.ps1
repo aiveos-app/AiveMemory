@@ -34,23 +34,4 @@ try {
 } finally {
     $jobs | Remove-Job -Force
 }
-Copy-Item -LiteralPath (Join-Path $project 'LICENSE'), (Join-Path $project 'THIRD_PARTY_NOTICES.md') -Destination $targetDir
-Push-Location -LiteralPath $project
-try {
-    $modules = go list -tags=nomsgpack -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}|{{.Version}}|{{.Dir}}{{end}}{{end}}' ./cmd/aivemem |
-        Where-Object { $_ } | Sort-Object -Unique
-    if ($LASTEXITCODE -ne 0) { throw 'Could not locate dependency licenses' }
-    foreach ($module in $modules) {
-        $name, $version, $directory = $module -split '\|', 3
-        $licenseDir = Join-Path $targetDir ("licenses/" + $name + '@' + $version)
-        $licenses = Get-ChildItem -LiteralPath $directory -File | Where-Object {
-            $_.Name -match '^(LICENSE|LICENCE|COPYING|NOTICE)(\.|-|$)'
-        }
-        if ($licenses) {
-            New-Item -ItemType Directory -Path $licenseDir -Force | Out-Null
-            $licenses | Copy-Item -Destination $licenseDir -Force
-        }
-    }
-} finally {
-    Pop-Location
-}
+& (Join-Path $PSScriptRoot 'copy-licenses.ps1') -Output $targetDir

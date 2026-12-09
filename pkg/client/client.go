@@ -1,4 +1,4 @@
-// Package client provides the bounded AiveMemory HTTP transport for local tools.
+// Package client provides typed access to the AiveMemory HTTP API.
 package client
 
 import (

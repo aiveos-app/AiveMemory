@@ -54,9 +54,10 @@ type Config struct {
 		QueueLimit int `toml:"queue_limit"`
 	} `toml:"jobs"`
 	Auth struct {
-		AdminTokenEnv string    `toml:"admin_token_env"`
-		UserID        string    `toml:"user_id"`
-		Profiles      []Profile `toml:"profiles"`
+		AdminTokenEnv  string    `toml:"admin_token_env"`
+		AdminTokenFile string    `toml:"admin_token_file"`
+		UserID         string    `toml:"user_id"`
+		Profiles       []Profile `toml:"profiles"`
 	} `toml:"auth"`
 	Client struct {
 		URL      string `toml:"url"`
@@ -123,6 +124,9 @@ func Load(path string) (Config, error) {
 		defer file.Close()
 		if err := toml.NewDecoder(file).DisallowUnknownFields().Decode(&c); err != nil {
 			return c, err
+		}
+		if c.Auth.AdminTokenFile != "" && !filepath.IsAbs(c.Auth.AdminTokenFile) {
+			c.Auth.AdminTokenFile = filepath.Join(filepath.Dir(path), c.Auth.AdminTokenFile)
 		}
 	}
 	for name, target := range map[string]*string{

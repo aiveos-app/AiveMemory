@@ -72,7 +72,13 @@ func scopedSQL(p memory.Principal, f memory.Filter, active bool) (string, []any,
 	}
 	fs := f.Scope
 	fs.UserID = p.UserID
-	if !p.Allows(fs) {
+	if p.ProjectOnly {
+		resolved, err := p.Resolve(fs)
+		if err != nil {
+			return "", nil, err
+		}
+		fs = resolved
+	} else if !p.Allows(fs) {
 		return "", nil, memory.ErrForbidden
 	}
 	if f.Status != "" && !memory.ValidStatus(f.Status) || f.Type != "" && !memory.ValidType(f.Type) {

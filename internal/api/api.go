@@ -66,8 +66,12 @@ func (a *API) Handler() *gin.Engine {
 	router.GET("/healthz", func(c *gin.Context) { c.JSON(200, gin.H{"status": "ok"}) })
 	protected := router.Group("/")
 	protected.Use(func(c *gin.Context) {
-		p, ok := a.Auth.Authenticate(c.GetHeader("Authorization"))
-		if !ok {
+		p, err := a.Auth.Authenticate(c.Request.Context(), c.GetHeader("Authorization"), a.Store)
+		if err != nil {
+			fail(c, err)
+			return
+		}
+		if p.ID == "" {
 			c.Header("WWW-Authenticate", `Bearer realm="AiveMemory"`)
 			writeError(c, 401, "unauthorized", "valid bearer token required")
 			return
@@ -87,7 +91,11 @@ func (a *API) Handler() *gin.Engine {
 		}
 	}
 	protocol := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
-		return servers[r.Context().Value(principalKey{}).(string)]
+		p := r.Context().Value(principalKey{}).(memory.Principal)
+		if p.ProjectOnly {
+			return mcpServer(a.mcpTools(agentPrincipal(p)))
+		}
+		return servers[p.ID]
 	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	protected.Match([]string{http.MethodGet, http.MethodPost, http.MethodDelete}, "/mcp", func(c *gin.Context) {
 		p := principal(c)
@@ -99,7 +107,7 @@ func (a *API) Handler() *gin.Engine {
 			fail(c, memory.ErrForbidden)
 			return
 		}
-		r := c.Request.WithContext(context.WithValue(c.Request.Context(), principalKey{}, p.ID))
+		r := c.Request.WithContext(context.WithValue(c.Request.Context(), principalKey{}, p))
 		protocol.ServeHTTP(c.Writer, r)
 	})
 	v1 := protected.Group("/v1")
@@ -196,6 +204,9 @@ func (a *API) Handler() *gin.Engine {
 	v1.POST("/skills/:id/rollback", bindID(a.Engine.RollbackSkill, 200))
 	v1.GET("/projects", paged(a.Store.Projects))
 	v1.POST("/projects", bind(a.Store.CreateProject, 201))
+	v1.GET("/credentials", paged(a.Store.Credentials))
+	v1.POST("/credentials", a.issueCredential)
+	v1.DELETE("/credentials/:id", a.revokeCredential)
 	v1.GET("/project-bindings", func(c *gin.Context) {
 		limit, offset, ok := pagination(c, 30, 100)
 		if !ok {

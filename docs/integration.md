@@ -10,6 +10,7 @@ Gin 管理 REST 路由、认证和请求体上限。Gin 的 `/mcp` 路由在认�
 | --- | --- |
 | `GET /healthz`、`GET /v1/status` | 进程健康、数据库、模型、索引和任务状态 |
 | `GET /v1/profile` | 查看当前凭据绑定的主体 |
+| `GET/POST /v1/credentials`、`DELETE /v1/credentials/{id}` | 管理员列出、签发和撤销项目凭据 |
 | `GET/POST /v1/projects`、`GET/POST /v1/project-bindings` | 项目及 Runner/Provider/工作目录的确认映射 |
 | `POST /v1/project-directories/discover`、`GET /v1/project-directories`、`PATCH /v1/project-directories/:id` | 自动登记 Runner 工作目录，读取目录和 Agent 的项目关联，控制目录记忆 |
 | `POST /v1/events` | 提交完成回合的脱敏来源和幂等键 |
@@ -33,5 +34,7 @@ Gin 管理 REST 路由、认证和请求体上限。Gin 的 `/mcp` 路由在认�
 AiveOS 社区版的 Hub 使用私有内核凭据。Runner 通过 Hub 现有会话和 Runner 认证传输边界登记工作目录并发送脱敏事件。同一台 Runner 的同一目录默认共用项目并启用记忆。已有确认映射继续生效。Hub 以可信头部传入 `X-AiveMemory-Runner`、`X-AiveMemory-Provider`、`X-AiveMemory-Session`，并用目录 ID 约束项目事件及经验召回。直接连接内核的受限 Runner profile 使用服务器配置的身份。事件重试复用相同的幂等键。原始会话及其回放仍由 Runner 原生运行时保存。
 
 Skill 评估由授权环境执行，并经 HTTP 提交环境、结果、来源和内容摘要。人工审核和发布绑定同一 digest。安装和启用由 AiveOS 通过 Runner 执行。
+
+新签发的项目凭据可以在服务运行中使用和撤销。它们的作用域限定为指定项目，省略搜索范围时也会使用该项目。明文凭据仅在签发时返回。旧版 TOML 静态授权继续可用。 [外部客户端](external-clients.md) · [OpenAPI](openapi.yaml)
 
 模型服务属于独立可选组件。OpenAI 兼容 Embedding 请求使用 `/embeddings`，LLM 使用 `/chat/completions` 结构化对象。Rerank 适配器使用 `POST /rerank`，请求字段为 `model`、`query`、`documents`、`top_n`，响应使用 `results[].index` 的零基序号。同一配置中的 URL 重定向被禁用。

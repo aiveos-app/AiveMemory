@@ -83,6 +83,7 @@ type Principal struct {
 	ProviderID   string   `json:"provider_id,omitempty"`
 	SessionID    string   `json:"session_id,omitempty"`
 	Admin        bool     `json:"admin,omitempty"`
+	ProjectOnly  bool     `json:"project_only,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
 }
 
@@ -97,6 +98,10 @@ func (p Principal) Allows(s Scope) bool {
 	if p.Admin {
 		return true
 	}
+	if p.ProjectOnly {
+		return s.Kind == "project" && s.ProjectID != "" && slices.Contains(p.Projects, s.ProjectID) &&
+			s.RunnerID == "" && s.ProviderID == "" && s.SessionID == ""
+	}
 	return (s.ProjectID == "" || slices.Contains(p.Projects, s.ProjectID)) &&
 		(s.RunnerID == "" || s.RunnerID == p.RunnerID) &&
 		(s.ProviderID == "" || s.ProviderID == p.ProviderID) &&
@@ -107,6 +112,9 @@ func (p Principal) Allows(s Scope) bool {
 func (p Principal) Resolve(s Scope) (Scope, error) {
 	if s.UserID == "" {
 		s.UserID = p.UserID
+	}
+	if p.ProjectOnly && s.Kind == "" {
+		s.Kind = "project"
 	}
 	if s.ProjectID == "" && s.Kind == "project" && len(p.Projects) == 1 {
 		s.ProjectID = p.Projects[0]

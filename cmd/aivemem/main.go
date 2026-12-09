@@ -27,7 +27,7 @@ import (
 	"github.com/aiveos-app/aivememory/pkg/client"
 )
 
-var version = "1.2.1"
+var version = "1.3.0"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -39,7 +39,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "aivemem <serve|mcp|status|search|context|show|remember|review|delete|jobs|backup|restore|export|doctor|version> [arguments] [options]")
+	fmt.Fprintln(os.Stderr, "aivemem <init|serve|connect|mcp|project|credential|status|search|context|show|remember|review|delete|jobs|backup|restore|export|doctor|version> [arguments] [options]")
 	fmt.Fprintln(os.Stderr, "Use aivemem <command> --help for command options.")
 }
 
@@ -53,16 +53,45 @@ func run(ctx context.Context, args []string) error {
 		fmt.Println("aivemem " + version)
 		return nil
 	}
+	if command == "connect" {
+		return runClaudeConnect(ctx, args[1:])
+	}
+	if command == "hook" {
+		return runClaudeHook(ctx, args[1:])
+	}
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	cfgPath := fs.String("config", os.Getenv("AIVEMEM_CONFIG"), "TOML configuration file")
 	address := fs.String("url", "", "memory service or Hub URL")
 	dataDir := fs.String("data-dir", "", "local data directory override")
+	tokenFile := fs.String("token-file", "", "read the client token from a private file")
 	var (
 		query, project, kind, input, output, listen, decision, reason, jobType *string
+		name, id, capabilities                                                 *string
 		confirm                                                                *bool
 		revision                                                               *int64
 	)
 	switch command {
+	case "init":
+		fs.Usage = func() {
+			fmt.Fprintln(fs.Output(), "Usage: aivemem init [--config path] [--data-dir path]")
+			fs.PrintDefaults()
+		}
+	case "project":
+		name = fs.String("name", "", "new project display name")
+		id = fs.String("id", "", "optional stable project ID")
+		fs.Usage = func() {
+			fmt.Fprintln(fs.Output(), "Usage: aivemem project list | create --name <name> [--id <id>]")
+			fs.PrintDefaults()
+		}
+	case "credential":
+		project = fs.String("project", "", "authorized project ID")
+		name = fs.String("name", "", "credential display name")
+		capabilities = fs.String("capabilities", "", "comma-separated capabilities")
+		output = fs.String("output", "", "write the issued token to a new private file")
+		fs.Usage = func() {
+			fmt.Fprintln(fs.Output(), "Usage: aivemem credential list | issue --project <id> --name <name> [--capabilities <list>] [--output <file>] | revoke <id>")
+			fs.PrintDefaults()
+		}
 	case "serve":
 		listen = fs.String("listen", "", "loopback listen override")
 	case "search", "context":
@@ -104,6 +133,18 @@ func run(ctx context.Context, args []string) error {
 	}
 	if err := fs.Parse(flags); err != nil {
 		return err
+	}
+	if command == "init" {
+		if len(positionals) > 0 {
+			return fmt.Errorf("init accepts options only")
+		}
+		return initialize(*cfgPath, *dataDir)
+	}
+	if *cfgPath == "" {
+		*cfgPath, err = localConfigFile(*dataDir, *address)
+		if err != nil {
+			return err
+		}
 	}
 	c, err := config.Load(*cfgPath)
 	if err != nil {
@@ -164,9 +205,9 @@ func run(ctx context.Context, args []string) error {
 		}
 		return printJSON(map[string]string{"status": "ok", "database": c.DBPath()})
 	}
-	token := os.Getenv(c.Client.TokenEnv)
-	if token == "" && command != "mcp" {
-		token = os.Getenv(c.Auth.AdminTokenEnv)
+	token, err := clientToken(c, *tokenFile, command != "mcp")
+	if err != nil {
+		return err
 	}
 	cl, err := client.New(c.URL(), token)
 	if err != nil {
@@ -178,6 +219,10 @@ func run(ctx context.Context, args []string) error {
 	method, path := http.MethodGet, ""
 	var payload any
 	switch command {
+	case "project":
+		return runProject(ctx, cl, positionals, *name, *id)
+	case "credential":
+		return runCredential(ctx, cl, positionals, *project, *name, *capabilities, *output)
 	case "status":
 		path = "/v1/status"
 	case "search", "context":
@@ -260,14 +305,7 @@ func run(ctx context.Context, args []string) error {
 		}
 		return export(ctx, cl, *output, *kind, *project)
 	}
-	var response json.RawMessage
-	if err := cl.Do(ctx, method, path, payload, &response); err != nil {
-		return err
-	}
-	if len(response) == 0 {
-		return nil
-	}
-	return printJSON(response)
+	return printResponse(ctx, cl, method, path, payload)
 }
 
 func splitArgs(fs *flag.FlagSet, args []string) (flags, positionals []string, err error) {

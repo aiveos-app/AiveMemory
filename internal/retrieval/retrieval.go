@@ -300,7 +300,7 @@ func (s *Service) BuildContext(ctx context.Context, p memory.Principal, q Query)
 		return out, err
 	}
 	out.Degraded = result.Degraded
-	if q.Scope.Kind != "" && q.Scope.Kind != "user" && q.Type == "" {
+	if !p.ProjectOnly && q.Scope.Kind != "" && q.Scope.Kind != "user" && q.Type == "" {
 		prefs, err := s.Store.List(ctx, p, memory.Filter{Scope: memory.Scope{Kind: "user"}, Type: "preference", Status: memory.Active, Limit: 4, Applicability: q.Applicability})
 		if err != nil {
 			return out, err

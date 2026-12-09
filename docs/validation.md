@@ -28,6 +28,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
 
 Codex 0.169.0 和 0.174.0 使用独立配置与真实 app-server，在 stdio 和 Streamable HTTP 上发现七项工具，调用搜索返回合成来源并拒绝越权项目。Claude Code 2.1.330 通过 stdio 健康检查，OpenCode 2.2.5 通过 Streamable HTTP 连接检查。OpenCode 使用兼容旧版握手的模式。测试使用临时配置和本地服务。
 
+在 1.3.0 上，使用 Windows 的 Claude Code 2.1.330 和本机模拟模型验证了原生 Hook。模型请求收到了项目经验，回合结束后提交了显式更正。独立 Runtime 集成测试另外覆盖 REST 写入、审核、MCP 召回、项目隔离与实时撤销。配置好示例的 Python 环境后，可以让同一个测试执行 LangGraph 的真实 REST 召回与反馈。
+
+```powershell
+$env:AIVEMEM_LANGGRAPH_PYTHON = 'C:/path/to/venv/Scripts/python.exe'
+go test -count=1 ./tests/integration -run TestStandalonePartnerClientsShareOnlyApprovedProjectMemory -v
+```
+
 Windows AMD64 进程本次空闲工作集为 20.4 MiB，多次独立启动观测范围约 20–67 MiB。默认 SQLite page cache 为每个连接约 2 MiB。动态查询和模型任务的占用需要单独测量。
 
 ## AiveOS 社区版

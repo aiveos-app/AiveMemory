@@ -1,10 +1,12 @@
 # AiveMemory
 
-AiveMemory 为 Coding Agent 提供本地记忆、证据驱动的经验学习和可审核的 Skill 版本管理。独立程序使用 SQLite，供 AiveOS Hub、CLI 和 MCP 客户端调用。
+AiveMemory 是本地优先的 MIT 开源项目记忆服务。Claude Code、Codex、OpenCode、AiveOS 和自建 Agent 可以在授权范围内复用同一项目的已审核经验。Go Runtime 使用 SQLite，全文检索可离线运行。
 
 HTTP 使用 [Gin](https://github.com/gin-gonic/gin)。stdio 和 Streamable HTTP 使用 [官方 Go MCP SDK](https://github.com/modelcontextprotocol/go-sdk)。
 
-## 安装与启动
+## 独立安装与启动
+
+解压对应 Windows、macOS 或 Linux 的发行包，将 `aivemem` 或 `aivemem.exe` 加入 PATH。也可以从源码构建。 [发行与校验](docs/releases.md)
 
 使用 Go 1.25 或更新版本构建。Windows 下可将输出名改为 `aivemem.exe`。
 
@@ -12,23 +14,27 @@ HTTP 使用 [Gin](https://github.com/gin-gonic/gin)。stdio 和 Streamable HTTP 
 CGO_ENABLED=0 go build -trimpath -tags=nomsgpack -o aivemem ./cmd/aivemem
 ```
 
-将 `config.example.toml` 复制为 `config.toml`。设置 `AIVEMEM_ADMIN_TOKEN` 为随机高熵字符串，再启动服务。服务默认仅监听 `127.0.0.1:24810`。CLI 默认连接该地址，也可通过 `--url`、`AIVEMEM_URL` 或 TOML 中的 `client.url` 指定 Hub 地址。
+`init` 在当前用户配置目录创建配置和管理员凭据文件。服务默认监听 `127.0.0.1:24810`。另开终端执行 `status` 和创建项目。
 
 ```sh
-./aivemem serve --config config.toml
-./aivemem status --config config.toml
-./aivemem search --query "构建缓存 E_BUILD_0042"
+aivemem init
+aivemem serve
+```
+
+```sh
+aivemem status
+aivemem project create --id demo --name "Demo project"
 ```
 
 配置优先级为 CLI、环境变量、TOML、默认值。Go 二进制可离线处理全文检索、人工审核、反馈、规则维护和备份。启用模型后再运行 `aivemem jobs enqueue --type reindex --yes`，以建立当前 Embedding 指纹的索引。模型变更需要重新执行此命令。索引未就绪时，状态与检索响应会报告降级。
 
 ## 保存和审核
 
-用 `POST /v1/projects` 创建项目，得到稳定项目 ID。CLI 使用带真实来源的 JSON 草案，以下内容用于本地演示。
+把下面的草案保存为 `lesson.json`，将 `demo` 换成相应的项目 ID。
 
 ```json
 {
-  "scope": { "kind": "user" },
+  "scope": { "kind": "project", "project_id": "demo" },
   "type": "lesson",
   "topic_key": "reproducible-build-check",
   "title": "记录依赖锁文件",
@@ -38,19 +44,20 @@ CGO_ENABLED=0 go build -trimpath -tags=nomsgpack -o aivemem ./cmd/aivemem
 ```
 
 ```sh
-./aivemem remember --file lesson.json
-./aivemem review MEMORY_ID --revision 1 --reason "已审核适用范围" --yes
-./aivemem show MEMORY_ID
-./aivemem jobs list
+aivemem remember --file lesson.json
+aivemem review MEMORY_ID --revision 1 --reason "已审核适用范围" --yes
+aivemem search --project demo --query "依赖锁文件"
 ```
 
 普通任务召回只使用当前有效的 active 记忆。全文匹配、技术标识符匹配和可选向量匹配通过 RRF 合并。响应先提供摘要和来源 ID，正文可按 ID 渐进读取。项目记忆可由多个授权 Runner 和 Agent 共享。Runner、Agent 和会话专属记忆需要匹配对应身份。
 
 AiveOS 社区版连接运行时 `1.2.0` 并开启记忆总开关后，Agent 工作目录会随会话登记。记忆中心可逐目录控制采集和首轮召回，首轮查询返回最多三条已生效的相关经验。 [接口说明](docs/integration.md)
 
-## MCP
+## 外部工具接入
 
-为 Agent 单独设置 `auth.profiles`，显式列出授权项目，将该 profile 对应的凭据注入客户端环境里的 `AIVEMEM_TOKEN`。stdio 客户端启动 `aivemem mcp --config config.toml`，它会代理到运行中的 Hub 或独立内核。支持 Streamable HTTP 的客户端可连接 `http://127.0.0.1:24810/mcp` 并发送 profile Bearer Token。MCP 提供搜索、详情、上下文、候选提交、反馈、反思和 Skill 提案七项工具。
+用 `aivemem credential issue` 为每个客户端签发项目凭据。stdio 客户端运行 `aivemem mcp --token-file TOKEN_FILE`，支持 Streamable HTTP 的客户端可向 `http://127.0.0.1:24810/mcp` 发送 Bearer Token。Claude Code 可显式启用工作区 Hook，在新会话首轮添加参考经验，并把使用「更正：」标记的内容提交为候选。 [快速接入与兼容性](docs/external-clients.md) · [Claude Code](docs/claude-code.md)
+
+自建应用可使用 [OpenAPI](docs/openapi.yaml) 或 [Go SDK](pkg/client)，也可以运行 [LangGraph 示例](examples/langgraph)。
 
 ## 运维与交付
 

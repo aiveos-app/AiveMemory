@@ -1,0 +1,662 @@
+openapi: 3.1.0
+info:
+  title: AiveMemory HTTP API
+  version: 1.3.0
+  description: |
+    Public REST endpoints for independent integrations. Use a separate project credential
+    for each integration. Missing and unauthorized resources both return 404.
+    Send summarized observations and source references. Keep raw transcripts in the originating application.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: http://127.0.0.1:24810
+    description: Default local Runtime
+security:
+  - BearerAuth: []
+tags:
+  - name: Runtime
+  - name: Projects
+  - name: Credentials
+  - name: Memories
+  - name: Retrieval
+  - name: Events
+paths:
+  /healthz:
+    get:
+      tags: [Runtime]
+      operationId: health
+      summary: Check whether the Runtime is serving HTTP
+      security: []
+      responses:
+        '200':
+          description: Runtime is serving
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, const: ok }
+  /v1/profile:
+    get:
+      tags: [Credentials]
+      operationId: getProfile
+      summary: Inspect the authenticated credential and its project grants
+      responses:
+        '200':
+          description: Authenticated profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Profile' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/projects:
+    get:
+      tags: [Projects]
+      operationId: listProjects
+      summary: List accessible projects
+      description: Requires the projects:read capability.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: Project page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Project' } }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [Projects]
+      operationId: createProject
+      summary: Create a project using an administrator credential
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProjectInput' }
+      responses:
+        '201':
+          description: Created project
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/credentials:
+    get:
+      tags: [Credentials]
+      operationId: listCredentials
+      summary: List issued project credentials using an administrator credential
+      description: Responses contain credential metadata.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: Credential page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Credential' } }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [Credentials]
+      operationId: issueCredential
+      summary: Issue a project credential using an administrator credential
+      description: The generated bearer token is returned only in this response.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CredentialInput' }
+      responses:
+        '201':
+          description: Issued credential and one-time token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IssuedCredential' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/credentials/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    delete:
+      tags: [Credentials]
+      operationId: revokeCredential
+      summary: Revoke a project credential using an administrator credential
+      responses:
+        '204':
+          description: Revoked
+        default: { $ref: '#/components/responses/Error' }
+  /v1/memories:
+    get:
+      tags: [Memories]
+      operationId: listMemories
+      summary: List authorized memory summaries
+      description: Requires memory:read. Fetch a memory by ID for its content and sources.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - name: kind
+          in: query
+          schema: { $ref: '#/components/schemas/ScopeKind' }
+        - name: project_id
+          in: query
+          schema: { $ref: '#/components/schemas/Identifier' }
+        - name: user_id
+          in: query
+          schema: { $ref: '#/components/schemas/Identifier' }
+        - name: runner_id
+          in: query
+          schema: { $ref: '#/components/schemas/Identifier' }
+        - name: provider_id
+          in: query
+          schema: { $ref: '#/components/schemas/Identifier' }
+        - name: session_id
+          in: query
+          schema: { $ref: '#/components/schemas/Identifier' }
+        - name: type
+          in: query
+          schema: { $ref: '#/components/schemas/MemoryType' }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/MemoryStatus' }
+      responses:
+        '200':
+          description: Authorized memory page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Memory' } }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [Memories]
+      operationId: submitDraft
+      summary: Submit a memory candidate for review
+      description: Requires memory:write. Replay the original payload with the same idempotency_key to reuse the result.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Draft' }
+            example:
+              scope: { kind: project, project_id: workshop }
+              type: lesson
+              title: Validate the dependency lock file
+              content: Check the tracked lock file before reproducing a build.
+              evidence: [{ kind: observation, reference: 'example:build-notes/01' }]
+              idempotency_key: workshop-build-note-01
+      responses:
+        '201': { $ref: '#/components/responses/Draft' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/memories/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      tags: [Memories]
+      operationId: getMemory
+      summary: Read a memory and its available evidence
+      description: Requires memory:read.
+      responses:
+        '200': { $ref: '#/components/responses/Memory' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/memories/{id}/review:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      tags: [Memories]
+      operationId: reviewMemory
+      summary: Review a particular memory version
+      description: An administrator can approve an eligible candidate for retrieval. Stale versions return 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Review' }
+            example: { version: 1, decision: approve, reason: Confirmed against the tracked build documentation. }
+      responses:
+        '200': { $ref: '#/components/responses/Memory' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/search:
+    post:
+      tags: [Retrieval]
+      operationId: searchMemory
+      summary: Rank authorized active memories
+      description: Requires memory:read. Pagination spans the ranked candidate set of this query.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SearchQuery' }
+            example: { query: dependency lock file, scope: { kind: project, project_id: workshop }, limit: 10 }
+      responses:
+        '200':
+          description: Ranked summary hits
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SearchResult' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/context:
+    post:
+      tags: [Retrieval]
+      operationId: buildMemoryContext
+      summary: Build a memory context within a token budget
+      description: Requires memory:read. Present the result to the agent as reference data from prior work.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ContextQuery' }
+      responses:
+        '200':
+          description: Budgeted context with source citations
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ContextResult' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/lessons/context:
+    post:
+      tags: [Retrieval]
+      operationId: getProjectLessons
+      summary: Retrieve short approved project lessons for a task
+      description: Requires memory:read. Empty queries and queries containing suspected credentials produce an empty list.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LessonQuery' }
+      responses:
+        '200':
+          description: Up to three lesson references
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 3
+                    items: { $ref: '#/components/schemas/LessonReference' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/feedback:
+    post:
+      tags: [Memories]
+      operationId: submitFeedback
+      summary: Record the result of independently checking a memory
+      description: Requires memory:feedback. Success and failure require verified evidence from an authorized verifier.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Feedback' }
+      responses:
+        '200': { $ref: '#/components/responses/Memory' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/events:
+    post:
+      tags: [Events]
+      operationId: ingestEvent
+      summary: Submit a normalized event for asynchronous processing
+      description: |
+        Use a project credential granted events:write and supply provider_id and session_id
+        unless the credential already identifies them. Send a stable key when retrying an event.
+        The Runtime assigns the runner identity from the credential.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EventInput' }
+      responses:
+        '202':
+          description: Accepted or already recorded event
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Event' }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Use the project token for integrations and an administrator token for management.
+  parameters:
+    ID:
+      name: id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Identifier' }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 30 }
+    Offset:
+      name: offset
+      in: query
+      schema: { type: integer, minimum: 0, maximum: 10000000, default: 0 }
+  responses:
+    Error:
+      description: Request error. HTTP status identifies invalid requests, missing or unauthorized resources, conflicts, and server failures.
+      headers:
+        X-Request-ID:
+          schema: { type: string }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Draft:
+      description: Candidate created or returned from an idempotent replay
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Memory' }
+    Memory:
+      description: Memory with its current version
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Memory' }
+  schemas:
+    Identifier:
+      type: string
+      pattern: '^[-_:.@a-zA-Z0-9]{1,160}$'
+    ScopeKind:
+      type: string
+      enum: [user, project, runner, agent, session]
+    Scope:
+      type: object
+      additionalProperties: false
+      description: Use kind project and project_id for portable integrations. The server resolves an omitted user_id from the authenticated credential.
+      properties:
+        kind: { $ref: '#/components/schemas/ScopeKind' }
+        user_id: { $ref: '#/components/schemas/Identifier' }
+        project_id: { $ref: '#/components/schemas/Identifier' }
+        runner_id: { $ref: '#/components/schemas/Identifier' }
+        provider_id: { $ref: '#/components/schemas/Identifier' }
+        session_id: { $ref: '#/components/schemas/Identifier' }
+    Profile:
+      type: object
+      required: [id, user_id]
+      properties:
+        id: { $ref: '#/components/schemas/Identifier' }
+        user_id: { $ref: '#/components/schemas/Identifier' }
+        projects: { type: array, items: { $ref: '#/components/schemas/Identifier' } }
+        runner_id: { $ref: '#/components/schemas/Identifier' }
+        provider_id: { $ref: '#/components/schemas/Identifier' }
+        session_id: { $ref: '#/components/schemas/Identifier' }
+        admin: { type: boolean }
+        project_only: { type: boolean }
+        capabilities: { type: array, items: { type: string } }
+    ProjectInput:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        id: { $ref: '#/components/schemas/Identifier' }
+        name: { type: string, minLength: 1, maxLength: 240 }
+    Project:
+      type: object
+      required: [id, user_id, name, status, created_at]
+      properties:
+        id: { $ref: '#/components/schemas/Identifier' }
+        user_id: { $ref: '#/components/schemas/Identifier' }
+        name: { type: string }
+        status: { type: string }
+        created_at: { type: string, format: date-time }
+    CredentialInput:
+      type: object
+      additionalProperties: false
+      required: [project_id, name]
+      properties:
+        project_id: { $ref: '#/components/schemas/Identifier' }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        capabilities:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            enum: ['memory:read', 'memory:write', 'memory:feedback', 'memory:verify', 'projects:read', 'events:write', 'jobs:read', 'jobs:write', 'learning:reflect', 'skills:read', 'skills:propose', 'skills:evaluate']
+          default: ['memory:read', 'memory:write', 'projects:read']
+    Credential:
+      type: object
+      required: [id, project_id, name, capabilities, created_at]
+      properties:
+        id: { $ref: '#/components/schemas/Identifier' }
+        project_id: { $ref: '#/components/schemas/Identifier' }
+        name: { type: string }
+        capabilities: { type: array, items: { type: string } }
+        created_at: { type: string, format: date-time }
+    IssuedCredential:
+      allOf:
+        - $ref: '#/components/schemas/Credential'
+        - type: object
+          required: [token]
+          properties:
+            token: { type: string, description: Secret returned only when issued. }
+    MemoryType:
+      type: string
+      enum: [episodic, semantic, preference, decision, lesson, procedural, reflection]
+    MemoryStatus:
+      type: string
+      enum: [candidate, active, stale, superseded, archived, rejected]
+    Evidence:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      description: Supply a source reference or a summary. The Runtime assigns the evidence ID, digest and trust.
+      properties:
+        id: { type: string, readOnly: true }
+        memory_id: { type: string, readOnly: true }
+        runner_id: { $ref: '#/components/schemas/Identifier' }
+        provider_id: { $ref: '#/components/schemas/Identifier' }
+        session_id: { $ref: '#/components/schemas/Identifier' }
+        turn_id: { $ref: '#/components/schemas/Identifier' }
+        item_id: { $ref: '#/components/schemas/Identifier' }
+        kind: { $ref: '#/components/schemas/Identifier' }
+        reference: { type: string, maxLength: 512 }
+        summary: { type: string, maxLength: 2048 }
+        digest: { type: string, readOnly: true }
+        observed_at: { type: string, format: date-time }
+        trust: { type: string, readOnly: true }
+    Relation:
+      type: object
+      additionalProperties: false
+      required: [target_id, kind]
+      properties:
+        memory_id: { type: string, readOnly: true }
+        target_id: { $ref: '#/components/schemas/Identifier' }
+        target_version: { type: integer, format: int64 }
+        kind: { type: string }
+    Draft:
+      type: object
+      additionalProperties: false
+      required: [scope, type, title, content]
+      properties:
+        scope: { $ref: '#/components/schemas/Scope' }
+        type: { $ref: '#/components/schemas/MemoryType' }
+        topic_key: { type: string, maxLength: 200 }
+        title: { type: string, minLength: 1, maxLength: 320 }
+        summary: { type: string, maxLength: 4096 }
+        content: { type: string, minLength: 1, maxLength: 32768 }
+        tags: { type: array, maxItems: 32, items: { type: string, maxLength: 96 } }
+        applicability: { type: object, additionalProperties: { type: string } }
+        importance: { type: number, minimum: 0, maximum: 1 }
+        valid_from: { type: string, format: date-time }
+        valid_until: { type: string, format: date-time }
+        evidence: { type: array, maxItems: 24, items: { $ref: '#/components/schemas/Evidence' } }
+        relations: { type: array, maxItems: 24, items: { $ref: '#/components/schemas/Relation' } }
+        idempotency_key: { type: string, maxLength: 256 }
+        activate: { type: boolean, description: Administrator-only direct activation. Defaults to a review candidate. }
+    Memory:
+      type: object
+      required: [id, scope, type, title, summary, status, confidence, importance, version, created_at, updated_at, recall_count, success_count, failure_count]
+      properties:
+        id: { $ref: '#/components/schemas/Identifier' }
+        scope: { $ref: '#/components/schemas/Scope' }
+        type: { $ref: '#/components/schemas/MemoryType' }
+        topic_key: { type: string }
+        title: { type: string }
+        summary: { type: string }
+        content: { type: string }
+        tags: { type: array, items: { type: string } }
+        applicability: { type: object, additionalProperties: { type: string } }
+        status: { $ref: '#/components/schemas/MemoryStatus' }
+        confidence: { type: number }
+        importance: { type: number }
+        version: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        valid_from: { type: string, format: date-time }
+        valid_until: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time }
+        recall_count: { type: integer, format: int64 }
+        success_count: { type: integer, format: int64 }
+        failure_count: { type: integer, format: int64 }
+        evidence: { type: array, items: { $ref: '#/components/schemas/Evidence' } }
+        relations: { type: array, items: { $ref: '#/components/schemas/Relation' } }
+    Review:
+      type: object
+      additionalProperties: false
+      required: [version, decision, reason]
+      properties:
+        version: { type: integer, format: int64, minimum: 1 }
+        decision: { type: string, enum: [approve, activate, reject, stale, restore, replace, archive, promote] }
+        reason: { type: string, minLength: 1, maxLength: 1024 }
+        target_id: { $ref: '#/components/schemas/Identifier' }
+        target_version: { type: integer, format: int64 }
+        target_scope: { $ref: '#/components/schemas/Scope' }
+    Feedback:
+      type: object
+      additionalProperties: false
+      required: [memory_id, outcome, evidence]
+      properties:
+        memory_id: { $ref: '#/components/schemas/Identifier' }
+        version: { type: integer, format: int64, minimum: 0 }
+        outcome: { type: string, enum: [success, failure, inapplicable, not_applicable] }
+        idempotency_key: { type: string, maxLength: 256 }
+        evidence: { $ref: '#/components/schemas/Evidence' }
+        applicability: { type: object, additionalProperties: { type: string } }
+    SearchQuery:
+      type: object
+      additionalProperties: false
+      required: [query]
+      properties:
+        query: { type: string, minLength: 1, maxLength: 4096 }
+        scope: { $ref: '#/components/schemas/Scope' }
+        type: { $ref: '#/components/schemas/MemoryType' }
+        limit: { type: integer, minimum: 0, maximum: 50 }
+        offset: { type: integer, minimum: 0, default: 0 }
+        applicability: { type: object, additionalProperties: { type: string } }
+    ContextQuery:
+      type: object
+      additionalProperties: false
+      required: [query]
+      properties:
+        query: { type: string, minLength: 1, maxLength: 4096 }
+        scope: { $ref: '#/components/schemas/Scope' }
+        type: { $ref: '#/components/schemas/MemoryType' }
+        limit: { type: integer, minimum: 0, maximum: 50 }
+        applicability: { type: object, additionalProperties: { type: string } }
+        token_budget: { type: integer, minimum: 128, maximum: 16000 }
+    Citation:
+      type: object
+      required: [id, kind]
+      properties:
+        id: { $ref: '#/components/schemas/Identifier' }
+        kind: { type: string }
+        reference: { type: string }
+    Hit:
+      type: object
+      required: [id, revision, type, title, summary, scope, confidence, matches]
+      properties:
+        id: { $ref: '#/components/schemas/Identifier' }
+        revision: { type: integer, format: int64 }
+        type: { $ref: '#/components/schemas/MemoryType' }
+        title: { type: string }
+        summary: { type: string }
+        scope: { $ref: '#/components/schemas/Scope' }
+        confidence: { type: number }
+        applicability: { type: object, additionalProperties: { type: string } }
+        matches: { type: array, items: { type: string } }
+        evidence: { type: array, items: { $ref: '#/components/schemas/Citation' } }
+        conflicts: { type: array, items: { type: string } }
+    SearchResult:
+      type: object
+      required: [hits, has_more, degraded]
+      properties:
+        hits: { type: array, items: { $ref: '#/components/schemas/Hit' } }
+        has_more: { type: boolean }
+        degraded: { type: array, items: { type: string } }
+    ContextResult:
+      type: object
+      required: [reference_only, preferences, knowledge, lessons, procedures, estimated_tokens, token_budget, degraded]
+      properties:
+        reference_only: { type: boolean, const: true }
+        preferences: { type: array, items: { $ref: '#/components/schemas/Hit' } }
+        knowledge: { type: array, items: { $ref: '#/components/schemas/Hit' } }
+        lessons: { type: array, items: { $ref: '#/components/schemas/Hit' } }
+        procedures: { type: array, items: { $ref: '#/components/schemas/Hit' } }
+        estimated_tokens: { type: integer, minimum: 0 }
+        token_budget: { type: integer }
+        degraded: { type: array, items: { type: string } }
+    LessonQuery:
+      type: object
+      additionalProperties: false
+      required: [project_id]
+      properties:
+        project_id: { $ref: '#/components/schemas/Identifier' }
+        query: { type: string, maxLength: 4096 }
+        directory_id: { $ref: '#/components/schemas/Identifier' }
+        runner_id: { $ref: '#/components/schemas/Identifier' }
+        provider_id: { $ref: '#/components/schemas/Identifier' }
+    LessonReference:
+      type: object
+      required: [id, revision, title, summary]
+      properties:
+        id: { $ref: '#/components/schemas/Identifier' }
+        revision: { type: integer, format: int64 }
+        title: { type: string }
+        summary: { type: string }
+    EventInput:
+      type: object
+      additionalProperties: false
+      required: [scope, turn_id, item_id, kind, title, summary, reference]
+      properties:
+        scope: { $ref: '#/components/schemas/Scope' }
+        key: { type: string, maxLength: 200 }
+        provider_id: { $ref: '#/components/schemas/Identifier' }
+        session_id: { $ref: '#/components/schemas/Identifier' }
+        turn_id: { $ref: '#/components/schemas/Identifier' }
+        item_id: { $ref: '#/components/schemas/Identifier' }
+        kind: { type: string, enum: [correction, decision, test_result, failure, completed, compaction, approval] }
+        title: { type: string, minLength: 1, maxLength: 240 }
+        summary: { type: string, minLength: 1, maxLength: 6144 }
+        reference: { type: string, minLength: 1, maxLength: 512 }
+        exit_code: { type: integer, description: Required for test_result. }
+        environment: { type: object, maxProperties: 12, additionalProperties: { type: string } }
+    Event:
+      type: object
+      required: [id, status, created_at]
+      properties:
+        id: { $ref: '#/components/schemas/Identifier' }
+        status: { type: string }
+        job_id: { $ref: '#/components/schemas/Identifier' }
+        created_at: { type: string, format: date-time }
+    Error:
+      type: object
+      required: [error, request_id]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, examples: [invalid_request, unauthorized, not_found, conflict, unavailable] }
+            message: { type: string }
+        request_id: { type: string }

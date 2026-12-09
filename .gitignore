@@ -6,3 +6,5 @@ dist/
 /aivemem
 /aivemem.exe
 coverage.out
+/release/
+__pycache__/
