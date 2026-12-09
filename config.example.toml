@@ -1,0 +1,90 @@
+[server]
+listen = "127.0.0.1:24810"
+data_dir = "./aivememory-data"
+max_request_bytes = 1048576
+
+[database]
+file = "memory.db"
+wal = true
+busy_timeout_ms = 5000
+
+[retrieval]
+top_k = 12
+candidate_limit = 100
+rrf_k = 60
+context_token_budget = 1800
+query_timeout_ms = 1500
+vector_scan_limit = 100000
+
+[embedding]
+enabled = false
+provider = "openai-compatible"
+base_url = "http://127.0.0.1:8080/v1"
+model = "qwen3-embedding-0.6b"
+revision = ""
+quantization = ""
+pooling = "last-token"
+dimension = 512
+batch_size = 16
+timeout_ms = 20000
+api_key_env = "AIVEMEM_EMBEDDING_API_KEY"
+allow_remote = false
+query_prefix = "Instruct: Retrieve project knowledge and verified engineering lessons relevant to the query.\nQuery: "
+document_prefix = ""
+max_runes = 4000
+
+[llm]
+enabled = false
+provider = "openai-compatible"
+base_url = "http://127.0.0.1:8081/v1"
+model = "user-configured-model"
+api_key_env = "AIVEMEM_LLM_API_KEY"
+timeout_ms = 60000
+allow_remote = false
+max_runes = 24000
+
+[rerank]
+enabled = false
+provider = "http"
+base_url = "http://127.0.0.1:8082/v1"
+model = "user-configured-reranker"
+timeout_ms = 1000
+api_key_env = "AIVEMEM_RERANK_API_KEY"
+allow_remote = false
+
+[learning]
+enabled = true
+require_evidence = true
+candidate_review_required = true
+max_input_tokens = 8000
+
+[maintenance]
+enabled = true
+interval_hours = 24
+max_memories_per_run = 200
+
+[jobs]
+workers = 2
+queue_limit = 1000
+
+[skills]
+candidate_generation = true
+require_review = true
+auto_install = false
+
+[auth]
+user_id = "local"
+admin_token_env = "AIVEMEM_ADMIN_TOKEN"
+
+# After creating a project, use its stable ID and set the token in the
+# service and client environments before restarting the service.
+# [[auth.profiles]]
+# id = "coding-agent"
+# token_env = "AIVEMEM_AGENT_TOKEN"
+# projects = ["insert-confirmed-project-id"]
+# runner_id = "runner-01"
+# provider_id = "claude"
+# capabilities = ["memory:read", "memory:write", "memory:feedback", "learning:reflect", "skills:read", "skills:propose"]
+
+[client]
+token_env = "AIVEMEM_TOKEN"

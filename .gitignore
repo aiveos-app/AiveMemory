@@ -1,0 +1,8 @@
+ref/
+AiveMemory-Go-Reconstruction-Spec.md
+aivememory-data/
+config.toml
+dist/
+/aivemem
+/aivemem.exe
+coverage.out
