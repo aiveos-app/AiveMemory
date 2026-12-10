@@ -203,6 +203,7 @@ type Hit struct {
 type SearchResult struct {
 	Hits     []Hit    `json:"hits"`
 	HasMore  bool     `json:"has_more"`
+	Total    int      `json:"total"`
 	Degraded []string `json:"degraded"`
 }
 

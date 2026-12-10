@@ -70,9 +70,10 @@ func TestObservationAPIUsesProjectScopeAndReportsPagination(t *testing.T) {
 		Items      []engine.Observation `json:"items"`
 		HasMore    bool                 `json:"has_more"`
 		NextOffset int                  `json:"next_offset"`
+		Total      int                  `json:"total"`
 	}
 	body := request(http.MethodGet, "/v1/observations?project_id=project-a&runner_id=runner-a&query=compilation&limit=1", projectKey, 200)
-	if err := json.Unmarshal(body, &list); err != nil || len(list.Items) != 1 || !list.HasMore || list.NextOffset != 1 {
+	if err := json.Unmarshal(body, &list); err != nil || len(list.Items) != 1 || !list.HasMore || list.NextOffset != 1 || list.Total != 2 {
 		t.Fatalf("unexpected observations page: %s, %v", body, err)
 	}
 	if item := list.Items[0]; item.ProjectID != "project-a" || !strings.HasPrefix(item.Summary, "Inspect compilation") {
@@ -87,7 +88,11 @@ func TestObservationAPIUsesProjectScopeAndReportsPagination(t *testing.T) {
 	request(http.MethodDelete, "/v1/observations/"+list.Items[0].ID, ownerKey, 204)
 	list.Items = nil
 	body = request(http.MethodGet, "/v1/observations?project_id=project-a", ownerKey, 200)
-	if err := json.Unmarshal(body, &list); err != nil || len(list.Items) != 1 || list.HasMore {
+	if err := json.Unmarshal(body, &list); err != nil || len(list.Items) != 1 || list.HasMore || list.Total != 1 {
 		t.Fatalf("unexpected observations after deletion: %s, %v", body, err)
+	}
+	body = request(http.MethodGet, "/v1/observations?project_id=project-a&offset=40", ownerKey, 200)
+	if err := json.Unmarshal(body, &list); err != nil || len(list.Items) != 0 || list.HasMore || list.Total != 1 {
+		t.Fatalf("unexpected observations past the last page: %s, %v", body, err)
 	}
 }

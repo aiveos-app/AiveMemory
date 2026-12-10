@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/aiveos-app/aivememory/internal/config"
+	"github.com/aiveos-app/aivememory/internal/engine"
 	"github.com/aiveos-app/aivememory/internal/memory"
 	"github.com/aiveos-app/aivememory/internal/store"
 )
@@ -117,4 +118,17 @@ func agentPrincipal(p memory.Principal) memory.Principal {
 	}
 	p.Capabilities = allowed
 	return p
+}
+
+func (a *Auth) AllowsLearning(actor memory.Principal, turn engine.EventInput) bool {
+	for _, entry := range a.credentials {
+		p := entry.p
+		if p.ID == actor.ID && p.UserID == actor.UserID && p.Admin == actor.Admin {
+			return p.Can("events:write") && p.Allows(turn.Scope) &&
+				(p.RunnerID == "" || p.RunnerID == actor.RunnerID) &&
+				(p.ProviderID == "" || p.ProviderID == turn.ProviderID) &&
+				(p.SessionID == "" || p.SessionID == turn.SessionID)
+		}
+	}
+	return false
 }

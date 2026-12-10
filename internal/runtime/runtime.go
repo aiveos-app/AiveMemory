@@ -66,6 +66,7 @@ func Open(c config.Config, logger *slog.Logger) (*Runtime, error) {
 		Store: db, Workers: c.Jobs.Workers, QueueLimit: c.Jobs.QueueLimit, MaxInputTokens: c.Learning.MaxInputTokens,
 		MaxMemories: c.Maintenance.MaxMemoriesPerRun, LearningEnabled: c.Learning.Enabled, SkillGeneration: c.Skills.CandidateGeneration,
 		OnError:              func(error) { logger.Warn("background operation failed") },
+		AuthorizeLearning:    auth.AllowsLearning,
 		Callbacks:            map[string]engine.Handler{"embed": r.embed, "reindex": r.reindex, "backup": r.backup},
 		MaintenancePrincipal: memory.Principal{ID: "maintenance", UserID: c.Auth.UserID, Admin: true},
 	}

@@ -43,6 +43,15 @@ func listOf[T any](items []T) responseList[T] {
 	return responseList[T]{items}
 }
 
+type responsePage[T any] struct {
+	responseList[T]
+	Total int `json:"total"`
+}
+
+func pageOf[T any](items []T, total int) responsePage[T] {
+	return responsePage[T]{responseList: listOf(items), Total: total}
+}
+
 func (a *API) Handler() *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
@@ -129,13 +138,13 @@ func (a *API) Handler() *gin.Engine {
 			fail(c, err)
 			return
 		}
-		items, err := a.Store.List(c.Request.Context(), principal(c), f)
+		items, total, err := a.Store.ListWithTotal(c.Request.Context(), principal(c), f)
 		for i := range items {
 			items[i].Content = ""
 			items[i].Evidence = nil
 			items[i].Relations = nil
 		}
-		send(c, 200, listOf(items), err)
+		send(c, 200, pageOf(items, total), err)
 	})
 	v1.GET("/memories/:id", func(c *gin.Context) {
 		m, e := a.Store.Get(c.Request.Context(), principal(c), c.Param("id"))
@@ -173,8 +182,8 @@ func (a *API) Handler() *gin.Engine {
 		if !ok {
 			return
 		}
-		items, err := a.Engine.ListJobs(c.Request.Context(), principal(c), scopeQuery(c), limit, offset)
-		send(c, 200, listOf(items), err)
+		items, total, err := a.Engine.ListJobsWithTotal(c.Request.Context(), principal(c), scopeQuery(c), limit, offset)
+		send(c, 200, pageOf(items, total), err)
 	})
 	v1.GET("/jobs/:id", func(c *gin.Context) {
 		job, err := a.Engine.GetJob(c.Request.Context(), principal(c), c.Param("id"))
@@ -190,8 +199,8 @@ func (a *API) Handler() *gin.Engine {
 			fail(c, err)
 			return
 		}
-		items, err := a.Engine.ListSkills(c.Request.Context(), principal(c), f.Scope, f.Limit, f.Offset)
-		send(c, 200, listOf(items), err)
+		items, total, err := a.Engine.ListSkillsWithTotal(c.Request.Context(), principal(c), f.Scope, f.Limit, f.Offset)
+		send(c, 200, pageOf(items, total), err)
 	})
 	v1.POST("/skills/candidates", bind(a.Engine.ProposeSkill, 201))
 	v1.GET("/skills/:id", func(c *gin.Context) {
@@ -286,23 +295,22 @@ func (a *API) listObservations(c *gin.Context) {
 	if !ok {
 		return
 	}
-	items, err := a.Engine.ListObservations(c.Request.Context(), principal(c), engine.ObservationFilter{
+	items, total, err := a.Engine.ListObservationsWithTotal(c.Request.Context(), principal(c), engine.ObservationFilter{
 		ProjectID: c.Query("project_id"), RunnerID: c.Query("runner_id"), SessionID: c.Query("session_id"),
-		Kind: c.Query("kind"), Query: c.Query("query"), Limit: limit + 1, Offset: offset,
+		Kind: c.Query("kind"), Query: c.Query("query"), Limit: limit, Offset: offset,
 	})
 	if err != nil {
 		fail(c, err)
 		return
 	}
 	out := struct {
-		responseList[engine.Observation]
+		responsePage[engine.Observation]
 		HasMore    bool `json:"has_more"`
 		NextOffset int  `json:"next_offset,omitempty"`
-	}{responseList: listOf(items)}
-	if len(items) > limit {
-		out.Items = items[:limit]
+	}{responsePage: pageOf(items, total)}
+	if offset+len(items) < total {
 		out.HasMore = true
-		out.NextOffset = offset + limit
+		out.NextOffset = offset + len(items)
 	}
 	c.JSON(http.StatusOK, out)
 }
@@ -355,7 +363,13 @@ func (a *API) status(c *gin.Context) {
 		fail(c, err)
 		return
 	}
+	learning, err := a.Engine.LearningHealth(ctx, p)
+	if err != nil {
+		fail(c, err)
+		return
+	}
 	result["embedding"], result["llm"], result["jobs"] = embedding, llm, counts
+	result["learning"] = learning
 	result["learning_enabled"] = a.Engine.LearningEnabled
 	result["maintenance_enabled"] = a.Engine.MaintenanceInterval > 0
 	c.JSON(200, result)

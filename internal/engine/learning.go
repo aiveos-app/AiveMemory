@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -44,7 +45,13 @@ func validLabels(values map[string]string) bool {
 }
 
 func automaticCaptureEvent(kind string) bool {
-	return kind == "user_prompt" || kind == "tool_activity" || kind == "assistant_reply" || kind == "turn_status"
+	return kind == "user_prompt" || kind == "tool_activity" || kind == "assistant_reply" || kind == "turn_status" || kind == "lesson_recall"
+}
+
+func eventDigest(in EventInput) string {
+	in.DirectoryID, in.Key, in.ExactTestCommand = "", "", ""
+	in.OccurredAt, in.Historical = nil, false
+	return digest(in)
 }
 
 func (s *Service) Ingest(ctx context.Context, p memory.Principal, in EventInput) (Event, error) {
@@ -78,6 +85,13 @@ func (s *Service) Ingest(ctx context.Context, p memory.Principal, in EventInput)
 
 	in.Title = strings.TrimSpace(in.Title)
 	in.Summary = strings.TrimSpace(in.Summary)
+	var occurredAt any
+	if in.OccurredAt != nil {
+		if in.OccurredAt.IsZero() || in.OccurredAt.After(store.Now().Add(5*time.Minute)) {
+			return Event{}, fmt.Errorf("%w: invalid occurrence time", memory.ErrInvalid)
+		}
+		occurredAt = in.OccurredAt.UnixMilli()
+	}
 	for _, id := range []string{in.Key, in.ProviderID, in.SessionID, in.TurnID, in.ItemID} {
 		if !safeText(id, 200) || strings.ContainsAny(id, "\r\n\t") {
 			return Event{}, fmt.Errorf("%w: invalid source identifier", memory.ErrInvalid)
@@ -94,6 +108,11 @@ func (s *Service) Ingest(ctx context.Context, p memory.Principal, in EventInput)
 		!safeText(in.Reference, 512) || !validLabels(in.Environment) {
 		return Event{}, fmt.Errorf("%w: invalid or sensitive event", memory.ErrInvalid)
 	}
+	if err := validateLessonRecall(in); err != nil {
+		return Event{}, err
+	}
+	canLearn := !in.Historical || in.OccurredAt != nil
+	automaticTurn := canLearn && in.Kind == "turn_status" && in.Summary == "Turn completed." && scope.Kind == "project"
 	shouldExtract, ruleAvailable := true, false
 	switch in.Kind {
 	case "correction", "decision":
@@ -109,23 +128,30 @@ func (s *Service) Ingest(ctx context.Context, p memory.Principal, in EventInput)
 		if !automaticCaptureEvent(in.Kind) {
 			return Event{}, fmt.Errorf("%w: unsupported event kind", memory.ErrInvalid)
 		}
-		shouldExtract = in.Kind == "turn_status" && in.Summary == "Turn completed." && s.Model != nil && scope.Kind == "project"
+		shouldExtract = automaticTurn && s.Model != nil
 	}
 	if in.Kind != "test_result" && in.ExitCode != nil {
 		return Event{}, memory.ErrInvalid
+	}
+	if in.ExactTestCommand != "" {
+		if in.Kind != "test_result" || in.ExitCode == nil ||
+			in.Summary != in.ExactTestCommand+" returned exit code "+strconv.Itoa(*in.ExitCode) ||
+			verifiedTestClaim(in.Summary).Topic == "" {
+			return Event{}, fmt.Errorf("%w: invalid exact test command", memory.ErrInvalid)
+		}
 	}
 	if shouldExtract && in.Kind != "turn_status" {
 		if claim, _ := identifyClaim(in); claim.Topic != "" {
 			shouldExtract = false
 		}
 	}
+	shouldExtract = shouldExtract && canLearn
 	eventKey := in.Key
 	in.Key = ""
-	// Directory authorization is routing metadata rather than part of the
-	// event identity. Retries from older clients must retain their digest.
+	// Routing metadata and occurrence times may be unavailable in a replay.
 	directoryID := in.DirectoryID
 	in.DirectoryID = ""
-	canonicalDigest := digest(in)
+	canonicalDigest := eventDigest(in)
 	if eventKey == "" || automaticCaptureEvent(in.Kind) {
 		eventKey = digest([5]string{in.ProviderID, in.SessionID, in.TurnID, in.ItemID, in.Kind})
 	}
@@ -140,18 +166,21 @@ func (s *Service) Ingest(ctx context.Context, p memory.Principal, in EventInput)
 				return err
 			}
 		}
-		var storedDigest string
+		var storedDigest, storedPayload string
 		var created int64
-		err := tx.QueryRowContext(ctx, "SELECT id,status,digest,created_at,COALESCE((SELECT id FROM jobs WHERE event_id=ingest_events.id),'') FROM ingest_events WHERE owner_id=? AND runner_id=? AND event_key=?",
-			p.UserID, p.RunnerID, eventKey).Scan(&out.ID, &out.Status, &storedDigest, &created, &out.JobID)
+		err := tx.QueryRowContext(ctx, "SELECT id,status,digest,payload,created_at,COALESCE((SELECT id FROM jobs WHERE event_id=ingest_events.id),'') FROM ingest_events WHERE owner_id=? AND runner_id=? AND event_key=?",
+			p.UserID, p.RunnerID, eventKey).Scan(&out.ID, &out.Status, &storedDigest, &storedPayload, &created, &out.JobID)
 		if err == nil {
-			if storedDigest != canonicalDigest {
+			if storedDigest != canonicalDigest && !sameHistoricalEvent(in, storedPayload) {
 				return fmt.Errorf("%w: event key already used for different payload", memory.ErrConflict)
 			}
 			out.CreatedAt = time.UnixMilli(created).UTC()
 			return nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := checkLessonRecall(ctx, tx, p, in); err != nil {
 			return err
 		}
 		out = Event{ID: store.NewID(), Status: "recorded", CreatedAt: store.Now()}
@@ -163,19 +192,25 @@ func (s *Service) Ingest(ctx context.Context, p memory.Principal, in EventInput)
 			}
 		}
 		payload, _ := json.Marshal(in)
-		if _, err := tx.ExecContext(ctx, "INSERT INTO ingest_events(id,owner_id,runner_id,event_key,digest,status,payload,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?)",
-			out.ID, p.UserID, p.RunnerID, eventKey, canonicalDigest, out.Status, string(payload), out.CreatedAt.UnixMilli(),
+		if _, err := tx.ExecContext(ctx, "INSERT INTO ingest_events(id,owner_id,runner_id,event_key,digest,status,payload,created_at,occurred_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+			out.ID, p.UserID, p.RunnerID, eventKey, canonicalDigest, out.Status, string(payload), out.CreatedAt.UnixMilli(), occurredAt,
 			out.CreatedAt.Add(30*24*time.Hour).UnixMilli()); err != nil {
 			return err
 		}
-		if s.LearningEnabled {
+		if s.LearningEnabled && canLearn {
 			if err := learnFromObservation(ctx, tx, p, out.ID, in); err != nil {
 				return err
+			}
+			if automaticTurn {
+				actor, _ := json.Marshal(p)
+				if _, err := tx.ExecContext(ctx, "INSERT INTO automatic_model_requests(event_id,principal,directory_id) VALUES(?,?,?)", out.ID, string(actor), directoryID); err != nil {
+					return err
+				}
 			}
 		}
 		if out.Status == "queued" {
 			job, err := s.enqueueTx(ctx, tx, p, JobInput{Scope: scope, Type: "extract", Key: out.ID}, out.ID)
-			if in.Kind == "turn_status" && errors.Is(err, memory.ErrUnavailable) {
+			if automaticTurn && errors.Is(err, memory.ErrUnavailable) {
 				out.Status = "recorded"
 				if _, updateErr := tx.ExecContext(ctx, "UPDATE ingest_events SET status=? WHERE id=?", out.Status, out.ID); updateErr != nil {
 					return updateErr
@@ -189,6 +224,18 @@ func (s *Service) Ingest(ctx context.Context, p memory.Principal, in EventInput)
 		return store.AuditTx(ctx, tx, p, "event.ingest", out.ID)
 	})
 	return out, err
+}
+
+func sameHistoricalEvent(in EventInput, payload string) bool {
+	if payload == "" {
+		return in.Historical // An expired or deleted source keeps its original event identity.
+	}
+	var recorded EventInput
+	if err := json.Unmarshal([]byte(payload), &recorded); err != nil || (!in.Historical && !recorded.Historical) {
+		return false
+	}
+	in.Environment, recorded.Environment = nil, nil
+	return eventDigest(in) == eventDigest(recorded)
 }
 
 type modelSource struct {
@@ -270,6 +317,9 @@ func (s *Service) extract(ctx context.Context, job Job) (any, error) {
 		return nil, memory.ErrForbidden
 	}
 	if input.Kind == "turn_status" && input.Summary == "Turn completed." {
+		if s.Model == nil {
+			return nil, memory.ErrUnavailable
+		}
 		return s.learnCompletedTurn(ctx, job, input)
 	}
 	observed := time.UnixMilli(created).UTC()

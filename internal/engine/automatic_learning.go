@@ -7,15 +7,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/aiveos-app/aivememory/internal/memory"
 	"github.com/aiveos-app/aivememory/internal/store"
-)
-
-const (
-	projectLearningConfidence = 70
-	sharedLearningConfidence  = 80
 )
 
 var (
@@ -26,13 +20,7 @@ var (
 	questionPhrase     = regexp.MustCompile(`(?i)^(?:是否|能否|能不能|可以|如果|能用|有没有|请问|could\b|can\b|should\b|would\b|how\b|what\b|if\b)|(?:吗|么|呢|[?？])$`)
 )
 
-type learnedClaim struct {
-	Topic         string            `json:"topic"`
-	Title         string            `json:"title"`
-	Summary       string            `json:"summary"`
-	Basis         string            `json:"basis"`
-	Applicability map[string]string `json:"applicability,omitempty"`
-}
+type learnedClaim = store.AutomaticClaim
 
 // Test practices use observed exit codes and static command names. Tool output
 // and assistant assertions never qualify as confirmation of a successful run.
@@ -127,6 +115,9 @@ func useableClaimText(text string) bool {
 }
 
 func learnFromObservation(ctx context.Context, tx *sql.Tx, p memory.Principal, eventID string, in EventInput) error {
+	if err := learnRecalledTestOutcome(ctx, tx, p, eventID, in); err != nil {
+		return err
+	}
 	claim, supported := identifyClaim(in)
 	if claim.Topic == "" {
 		return nil
@@ -144,6 +135,9 @@ func learnFromObservation(ctx context.Context, tx *sql.Tx, p memory.Principal, e
 }
 
 func deleteObservationLearning(ctx context.Context, tx *sql.Tx, p memory.Principal, eventID string) error {
+	if err := store.DeleteRecalledTestEvidence(ctx, tx, p, eventID); err != nil {
+		return err
+	}
 	const predicate = `owner_id=? AND (event_id=? OR (event_id,topic) IN
 		(SELECT event_id,topic FROM observation_learning_sources WHERE source_id=?))`
 	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT project_id,claim FROM observation_learning_evidence WHERE `+predicate, p.UserID, eventID, eventID)
@@ -203,108 +197,13 @@ func refreshObservationLearning(ctx context.Context, tx *sql.Tx, owner, project 
 	return nil
 }
 
-type topicEvidence struct {
-	sources   []memory.Evidence
-	successes int64
-	failures  int64
-	projects  int
-	latest    learnedClaim
-}
-
-func readTopicEvidence(ctx context.Context, tx *sql.Tx, owner, project string, claim learnedClaim) (topicEvidence, error) {
-	const statement = `SELECT COALESCE((SELECT source_id FROM observation_learning_sources d
-	          WHERE d.event_id=a.event_id AND d.topic=a.topic ORDER BY source_id LIMIT 1),a.event_id),
-		a.project_id,a.session_key,a.outcome,a.claim,e.created_at
-		FROM observation_learning_evidence a JOIN ingest_events e ON e.id=a.event_id
-		WHERE a.owner_id=? AND a.topic=? AND (?='' OR a.project_id=?)
-		ORDER BY e.rowid DESC`
-	rows, err := tx.QueryContext(ctx, statement, owner, claim.Topic, project, project)
-	if err != nil {
-		return topicEvidence{}, err
-	}
-	defer rows.Close()
-	result := topicEvidence{latest: claim}
-	seenSession := map[[2]string]bool{}
-	projects := map[string]bool{}
-	for rows.Next() {
-		var id, sourceProject, session, encoded string
-		var passed bool
-		var created int64
-		if err := rows.Scan(&id, &sourceProject, &session, &passed, &encoded, &created); err != nil {
-			return topicEvidence{}, err
-		}
-		sessionKey := [2]string{sourceProject, session}
-		if seenSession[sessionKey] {
-			continue
-		}
-		seenSession[sessionKey] = true
-		if passed {
-			result.successes++
-			projects[sourceProject] = true
-		} else {
-			result.failures++
-		}
-		if len(result.sources) == 0 {
-			if err := json.Unmarshal([]byte(encoded), &result.latest); err != nil {
-				return topicEvidence{}, err
-			}
-		}
-		if len(result.sources) < 20 {
-			evidenceKind := "test_result"
-			if claim.Basis == "model" {
-				evidenceKind = "derived"
-			} else if claim.Basis != "test_result" {
-				evidenceKind = "user_confirmation"
-			}
-			result.sources = append(result.sources, memory.Evidence{
-				Kind: evidenceKind, Reference: "observation:" + id, ObservedAt: time.UnixMilli(created).UTC(),
-			})
-		}
-		if claim.Basis == "personal" {
-			break
-		}
-	}
-	result.projects = len(projects)
-	return result, rows.Err()
-}
-
 func refreshAutomaticTopic(ctx context.Context, tx *sql.Tx, owner, project string, claim learnedClaim) error {
-	support, err := readTopicEvidence(ctx, tx, owner, project, claim)
-	if err != nil {
-		return err
-	}
 	scope := memory.Scope{Kind: "project", UserID: owner, ProjectID: project}
-	memoryType, threshold := "lesson", projectLearningConfidence
 	if project == "" {
-		scope.Kind, threshold = "user", sharedLearningConfidence
-	}
-	points := int64(0)
-	if support.successes > 0 {
-		switch claim.Basis {
-		case "personal":
-			memoryType, points = "preference", 90
-		case "project":
-			points = 85 + 5*(support.successes-1)
-		case "model":
-			points = 50 + 20*(support.successes-1)
-		case "test_result":
-			if project != "" {
-				points = 50 + 20*(support.successes-1) - 20*support.failures
-			} else if support.projects >= 2 {
-				points = 80 + 5*int64(support.projects-2) - 15*support.failures
-			}
-		}
-	} else if claim.Basis == "personal" {
-		memoryType = "preference"
-	}
-	points = max(0, min(points, 95))
-	draft := memory.Draft{
-		Scope: scope, TopicKey: claim.Topic, Type: memoryType, Title: support.latest.Title,
-		Summary: support.latest.Summary, Content: support.latest.Summary, Evidence: support.sources,
-		Applicability: support.latest.Applicability, Activate: points >= int64(threshold), Importance: 0.7,
+		scope.Kind = "user"
 	}
 	// This authority exists only inside the ingest/delete transaction for data
 	// attributed to this owner. Provider and API callers cannot request it.
 	actor := memory.Principal{ID: "automatic-learning", UserID: owner, Admin: true}
-	return store.SaveAutomaticMemory(ctx, tx, actor, draft, float64(points)/100, support.successes, support.failures, claim.Basis == "model")
+	return store.RefreshAutomaticMemory(ctx, tx, actor, scope, claim.Topic)
 }

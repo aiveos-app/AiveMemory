@@ -24,32 +24,42 @@ type ObservationFilter struct {
 }
 
 type Observation struct {
-	ID         string    `json:"id"`
-	ProjectID  string    `json:"project_id,omitempty"`
-	RunnerID   string    `json:"runner_id,omitempty"`
-	ProviderID string    `json:"provider_id"`
-	SessionID  string    `json:"session_id"`
-	TurnID     string    `json:"turn_id"`
-	ItemID     string    `json:"item_id"`
-	Kind       string    `json:"kind"`
-	Title      string    `json:"title"`
-	Summary    string    `json:"summary"`
-	Reference  string    `json:"reference"`
-	ExitCode   *int      `json:"exit_code,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID         string     `json:"id"`
+	ProjectID  string     `json:"project_id,omitempty"`
+	RunnerID   string     `json:"runner_id,omitempty"`
+	ProviderID string     `json:"provider_id"`
+	SessionID  string     `json:"session_id"`
+	TurnID     string     `json:"turn_id"`
+	ItemID     string     `json:"item_id"`
+	Kind       string     `json:"kind"`
+	Title      string     `json:"title"`
+	Summary    string     `json:"summary"`
+	Reference  string     `json:"reference"`
+	ExitCode   *int       `json:"exit_code,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	OccurredAt *time.Time `json:"occurred_at,omitempty"`
 }
 
 func (s *Service) ListObservations(ctx context.Context, p memory.Principal, f ObservationFilter) ([]Observation, error) {
+	items, _, err := s.listObservations(ctx, p, f, false)
+	return items, err
+}
+
+func (s *Service) ListObservationsWithTotal(ctx context.Context, p memory.Principal, f ObservationFilter) ([]Observation, int, error) {
+	return s.listObservations(ctx, p, f, true)
+}
+
+func (s *Service) listObservations(ctx context.Context, p memory.Principal, f ObservationFilter, withTotal bool) ([]Observation, int, error) {
 	if !p.Can("memory:read") {
-		return nil, memory.ErrForbidden
+		return nil, 0, memory.ErrForbidden
 	}
 	for _, id := range []string{f.ProjectID, f.RunnerID, f.SessionID, f.Kind} {
 		if id != "" && !memory.ValidID(id) {
-			return nil, memory.ErrInvalid
+			return nil, 0, memory.ErrInvalid
 		}
 	}
 	if f.Limit < 0 || f.Limit > 101 || f.Offset < 0 || !safeText(f.Query, 1024) {
-		return nil, memory.ErrInvalid
+		return nil, 0, memory.ErrInvalid
 	}
 	if f.Limit == 0 {
 		f.Limit = 50
@@ -57,14 +67,13 @@ func (s *Service) ListObservations(ctx context.Context, p memory.Principal, f Ob
 	if f.ProjectID != "" || !p.Admin {
 		scope, err := p.Resolve(memory.Scope{Kind: "project", ProjectID: f.ProjectID})
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		f.ProjectID = scope.ProjectID
 	}
 	// Scrubbed events preserve their identity for idempotency and never appear in the timeline.
 	const eventPayload = "CASE WHEN payload<>'' THEN payload ELSE '{}' END"
-	const query = "SELECT id,runner_id,payload,created_at FROM ingest_events WHERE owner_id=? AND payload<>''"
-	statement := query
+	statement := " FROM ingest_events WHERE owner_id=? AND payload<>''"
 	args := []any{p.UserID}
 	for _, filter := range []struct{ column, value string }{
 		{"json_extract(" + eventPayload + ",'$.scope.project_id')", f.ProjectID},
@@ -81,11 +90,21 @@ func (s *Service) ListObservations(ctx context.Context, p memory.Principal, f Ob
 		statement += " AND instr(lower(json_extract(" + eventPayload + ",'$.title') || ' ' || json_extract(" + eventPayload + ",'$.summary')),lower(?))>0"
 		args = append(args, f.Query)
 	}
-	statement += " ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?"
-	args = append(args, f.Limit, f.Offset)
-	rows, err := s.Store.Reader().QueryContext(ctx, statement, args...)
+	tx, err := s.Store.Reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
+	}
+	defer tx.Rollback()
+	var total int
+	if withTotal {
+		if err := tx.QueryRowContext(ctx, "SELECT count(*)"+statement, args...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT id,runner_id,payload,created_at"+statement+
+		" ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?", append(args, f.Limit, f.Offset)...)
+	if err != nil {
+		return nil, 0, err
 	}
 	defer rows.Close()
 	items := []Observation{}
@@ -94,20 +113,21 @@ func (s *Service) ListObservations(ctx context.Context, p memory.Principal, f Ob
 		var payload string
 		var created int64
 		if err := rows.Scan(&item.ID, &item.RunnerID, &payload, &created); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		var event EventInput
 		if err := json.Unmarshal([]byte(payload), &event); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		item.ProjectID, item.ProviderID = event.Scope.ProjectID, event.ProviderID
 		item.SessionID, item.TurnID, item.ItemID = event.SessionID, event.TurnID, event.ItemID
 		item.Kind, item.Title, item.Summary = event.Kind, event.Title, event.Summary
 		item.Reference, item.ExitCode = event.Reference, event.ExitCode
 		item.CreatedAt = time.UnixMilli(created).UTC()
+		item.OccurredAt = event.OccurredAt
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	return items, total, rows.Err()
 }
 
 func (s *Service) DeleteObservation(ctx context.Context, p memory.Principal, id string) error {

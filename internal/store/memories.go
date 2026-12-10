@@ -246,12 +246,39 @@ func (s *Store) List(ctx context.Context, p memory.Principal, f memory.Filter) (
 	return s.selectMemories(ctx, p, `SELECT `+columns+` FROM memories m WHERE `+where+` ORDER BY m.updated_at DESC,m.id LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 }
 
+func (s *Store) ListWithTotal(ctx context.Context, p memory.Principal, f memory.Filter) ([]memory.Memory, int, error) {
+	if !p.Can("memory:read") {
+		return nil, 0, memory.ErrForbidden
+	}
+	where, args, err := scopedSQL(p, f, false)
+	if err != nil {
+		return nil, 0, err
+	}
+	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
+	var total int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM memories m WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	limit, offset := page(f.Limit, f.Offset)
+	items, err := selectMemories(ctx, tx, p, `SELECT `+columns+` FROM memories m WHERE `+where+
+		` ORDER BY m.updated_at DESC,m.id LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	return items, total, err
+}
+
 func (s *Store) selectMemories(ctx context.Context, p memory.Principal, query string, args ...any) ([]memory.Memory, error) {
 	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	return selectMemories(ctx, tx, p, query, args...)
+}
+
+func selectMemories(ctx context.Context, tx *sql.Tx, p memory.Principal, query string, args ...any) ([]memory.Memory, error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

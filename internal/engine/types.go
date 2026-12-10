@@ -29,25 +29,35 @@ type Service struct {
 	MaintenanceInterval  time.Duration
 	MaintenancePrincipal memory.Principal
 	OnError              func(error)
+	AuthorizeLearning    func(memory.Principal, EventInput) bool
 
 	modelOnce sync.Once
 	modelGate chan struct{}
 }
 
 type EventInput struct {
-	Scope       memory.Scope      `json:"scope"`
-	DirectoryID string            `json:"directory_id,omitempty"`
-	Key         string            `json:"key,omitempty"`
-	ProviderID  string            `json:"provider_id,omitempty"`
-	SessionID   string            `json:"session_id,omitempty"`
-	TurnID      string            `json:"turn_id"`
-	ItemID      string            `json:"item_id"`
-	Kind        string            `json:"kind"`
-	Title       string            `json:"title"`
-	Summary     string            `json:"summary"`
-	Reference   string            `json:"reference"`
-	ExitCode    *int              `json:"exit_code,omitempty"`
-	Environment map[string]string `json:"environment,omitempty"`
+	Scope            memory.Scope      `json:"scope"`
+	DirectoryID      string            `json:"directory_id,omitempty"`
+	Key              string            `json:"key,omitempty"`
+	ProviderID       string            `json:"provider_id,omitempty"`
+	SessionID        string            `json:"session_id,omitempty"`
+	TurnID           string            `json:"turn_id"`
+	ItemID           string            `json:"item_id"`
+	Kind             string            `json:"kind"`
+	Title            string            `json:"title"`
+	Summary          string            `json:"summary"`
+	Reference        string            `json:"reference"`
+	ExitCode         *int              `json:"exit_code,omitempty"`
+	ExactTestCommand string            `json:"exact_test_command,omitempty"`
+	Environment      map[string]string `json:"environment,omitempty"`
+	OccurredAt       *time.Time        `json:"occurred_at,omitempty"`
+	Historical       bool              `json:"historical,omitempty"`
+	LessonReferences []LessonReference `json:"lesson_references,omitempty"`
+}
+
+type LessonReference struct {
+	MemoryID string `json:"memory_id"`
+	Version  int64  `json:"version"`
 }
 
 type Event struct {

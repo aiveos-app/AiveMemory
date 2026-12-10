@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AiveMemory HTTP API
-  version: 1.3.2
+  version: 1.3.3
   description: |
     Public REST endpoints for independent integrations. Use a separate project credential
     for each integration. Missing and unauthorized resources both return 404.
@@ -38,6 +38,35 @@ paths:
                 required: [status]
                 properties:
                   status: { type: string, const: ok }
+  /v1/status:
+    get:
+      tags: [Runtime]
+      operationId: runtimeStatus
+      summary: Check Runtime readiness and automatic learning status
+      responses:
+        '200':
+          description: A ready Runtime. Learning queue details are available to administrators.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, database, automatic_capture, observations, automatic_learning]
+                properties:
+                  status: { type: string, const: ready }
+                  database: { type: string, const: ok }
+                  automatic_capture: { type: boolean }
+                  observations: { type: boolean }
+                  automatic_learning: { type: boolean }
+                  learning:
+                    type: object
+                    required: [pending, retrying, failed]
+                    properties:
+                      pending: { type: integer, minimum: 0 }
+                      retrying: { type: integer, minimum: 0 }
+                      failed: { type: integer, minimum: 0 }
+                      last_completed_at: { type: string, format: date-time }
+                      last_attempt_at: { type: string, format: date-time }
+        default: { $ref: '#/components/responses/Error' }
   /v1/profile:
     get:
       tags: [Credentials]
@@ -174,9 +203,10 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items]
+                required: [items, total]
                 properties:
                   items: { type: array, items: { $ref: '#/components/schemas/Memory' } }
+                  total: { type: integer, minimum: 0 }
         default: { $ref: '#/components/responses/Error' }
     post:
       tags: [Memories]
@@ -344,11 +374,12 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items, has_more]
+                required: [items, has_more, total]
                 properties:
                   items: { type: array, items: { $ref: '#/components/schemas/Observation' } }
                   has_more: { type: boolean }
                   next_offset: { type: integer }
+                  total: { type: integer, minimum: 0 }
         default: { $ref: '#/components/responses/Error' }
   /v1/observations/{id}:
     parameters:
@@ -626,10 +657,11 @@ components:
         conflicts: { type: array, items: { type: string } }
     SearchResult:
       type: object
-      required: [hits, has_more, degraded]
+      required: [hits, has_more, total, degraded]
       properties:
         hits: { type: array, items: { $ref: '#/components/schemas/Hit' } }
         has_more: { type: boolean }
+        total: { type: integer, minimum: 0, description: Number of ranked hits after retrieval candidate limits. }
         degraded: { type: array, items: { type: string } }
     ContextResult:
       type: object
@@ -674,12 +706,25 @@ components:
         session_id: { $ref: '#/components/schemas/Identifier' }
         turn_id: { $ref: '#/components/schemas/Identifier' }
         item_id: { $ref: '#/components/schemas/Identifier' }
-        kind: { type: string, enum: [user_prompt, tool_activity, assistant_reply, turn_status, correction, decision, test_result, failure, completed, compaction, approval] }
+        kind: { type: string, enum: [user_prompt, tool_activity, assistant_reply, turn_status, lesson_recall, correction, decision, test_result, failure, completed, compaction, approval] }
         title: { type: string, minLength: 1, maxLength: 240 }
         summary: { type: string, minLength: 1, maxLength: 6144 }
         reference: { type: string, minLength: 1, maxLength: 512 }
         exit_code: { type: integer, description: Required for test_result. }
+        exact_test_command: { type: string, description: Exact validated test command observed live. }
         environment: { type: object, maxProperties: 12, additionalProperties: { type: string } }
+        occurred_at: { type: string, format: date-time }
+        historical: { type: boolean, description: Indicates a replayed historical observation. }
+        lesson_references:
+          type: array
+          maxItems: 3
+          items:
+            type: object
+            additionalProperties: false
+            required: [memory_id, version]
+            properties:
+              memory_id: { $ref: '#/components/schemas/Identifier' }
+              version: { type: integer, minimum: 1 }
     Event:
       type: object
       required: [id, status, created_at]

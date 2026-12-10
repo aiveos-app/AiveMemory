@@ -73,6 +73,7 @@ type Citation struct {
 type Result struct {
 	Hits     []Hit    `json:"hits"`
 	HasMore  bool     `json:"has_more"`
+	Total    int      `json:"total"`
 	Degraded []string `json:"degraded"`
 }
 
@@ -176,7 +177,8 @@ func (s *Service) search(ctx context.Context, p memory.Principal, q Query, useMo
 	}
 	start := min(q.Offset, len(ordered))
 	end := min(start+limit, len(ordered))
-	result.HasMore = end < len(ordered)
+	result.Total = len(ordered)
+	result.HasMore = end < result.Total
 	for _, r := range ordered[start:end] {
 		m := r.m
 		result.Hits = append(result.Hits, hit(m, r.matches))

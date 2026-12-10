@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 
 	"github.com/aiveos-app/aivememory/internal/memory"
 )
@@ -44,6 +45,11 @@ func saveChange(ctx context.Context, tx *sql.Tx, p memory.Principal, m *memory.M
 		return err
 	} else if count != 1 {
 		return memory.ErrConflict
+	}
+	if action == "memory.update" || action == "memory.supersede" || strings.HasPrefix(action, "memory.review.") {
+		if _, err := tx.ExecContext(ctx, `UPDATE automatic_memories SET manual_override=1 WHERE memory_id=?`, m.ID); err != nil {
+			return err
+		}
 	}
 	if err := indexMemory(ctx, tx, *m); err != nil {
 		return err
@@ -325,25 +331,46 @@ func (s *Store) Feedback(ctx context.Context, p memory.Principal, f memory.Feedb
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO memory_feedback(memory_id,evidence_id,event_key,event_digest,outcome) VALUES(?,?,?,?,?)`, m.ID, e.ID, eventKey, eventDigest, f.Outcome); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO memory_feedback(memory_id,evidence_id,event_key,event_digest,outcome,applicability,claim_digest) VALUES(?,?,?,?,?,?,?)`,
+			m.ID, e.ID, eventKey, eventDigest, f.Outcome, serialized(f.Applicability), feedbackClaimDigest(m.Summary)); err != nil {
 			return err
 		}
-		switch f.Outcome {
-		case "success":
-			m.SuccessCount++
-		case "failure":
-			m.FailureCount++
-			if m.Status == memory.Active && maps.Equal(m.Applicability, f.Applicability) {
-				m.Status = memory.Stale
+		action := "memory.feedback." + f.Outcome
+		if f.Outcome == "inapplicable" {
+			if err := AuditTx(ctx, tx, p, action, m.ID); err != nil {
+				return err
 			}
+			return hydrateMemory(ctx, tx, p, &m)
 		}
-		m.Confidence = float64(1+m.SuccessCount) / float64(2+m.SuccessCount+m.FailureCount)
-		if err := saveChange(ctx, tx, p, &m, "independent feedback", "memory.feedback."+f.Outcome); err != nil {
+		automatic, err := scoreAutomaticFeedback(ctx, tx, &m)
+		if err != nil {
+			return err
+		}
+		if !automatic {
+			applyFeedbackOutcome(&m, f.Outcome, f.Applicability)
+		}
+		if err := saveChange(ctx, tx, p, &m, "independent feedback", action); err != nil {
 			return err
 		}
 		return hydrateMemory(ctx, tx, p, &m)
 	})
 	return m, err
+}
+
+func applyFeedbackOutcome(m *memory.Memory, outcome string, applicability map[string]string) {
+	if outcome == "success" {
+		m.SuccessCount++
+	} else {
+		m.FailureCount++
+		if m.Status == memory.Active && maps.Equal(m.Applicability, applicability) {
+			m.Status = memory.Stale
+		}
+	}
+	m.Confidence = confidenceFromFeedback(*m)
+}
+
+func confidenceFromFeedback(m memory.Memory) float64 {
+	return float64(1+m.SuccessCount) / float64(2+m.SuccessCount+m.FailureCount)
 }
 
 func (s *Store) Delete(ctx context.Context, p memory.Principal, id string, version int64) error {

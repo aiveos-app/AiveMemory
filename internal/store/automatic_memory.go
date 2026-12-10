@@ -8,15 +8,36 @@ import (
 	"github.com/aiveos-app/aivememory/internal/memory"
 )
 
-// SaveAutomaticMemory synchronizes one evidence-based topic inside the event transaction.
+// RefreshAutomaticMemory synchronizes one evidence-based topic inside the event transaction.
 // An empty evidence set removes the derived record and its text from the search index.
-func SaveAutomaticMemory(ctx context.Context, tx *sql.Tx, p memory.Principal, draft memory.Draft, confidence float64, success, failure int64, retainCandidate bool) error {
-	const find = `SELECT memory_id FROM automatic_memories WHERE owner_id=? AND project_id=? AND topic=?`
-	scope := draft.Scope
+func RefreshAutomaticMemory(ctx context.Context, tx *sql.Tx, p memory.Principal, scope memory.Scope, topic string) error {
+	support, err := readAutomaticEvidence(ctx, tx, scope, topic)
+	if err != nil {
+		return err
+	}
+	confidence, activate := support.score(scope)
+	claim := support.latest
+	memoryType := "lesson"
+	if claim.Basis == "personal" {
+		memoryType = "preference"
+	} else if claim.Type == "procedural" {
+		memoryType = claim.Type
+	}
+	content := claim.Content
+	if content == "" {
+		content = claim.Summary
+	}
+	draft := memory.Draft{
+		Scope: scope, TopicKey: topic, Type: memoryType, Title: claim.Title,
+		Summary: claim.Summary, Content: content, Evidence: support.sources,
+		Applicability: claim.Applicability, Activate: activate, Importance: 0.7,
+	}
+	const find = `SELECT memory_id,manual_override FROM automatic_memories WHERE owner_id=? AND project_id=? AND topic=?`
 	var memoryID sql.NullString
-	err := tx.QueryRowContext(ctx, find, scope.UserID, scope.ProjectID, draft.TopicKey).Scan(&memoryID)
+	var manualOverride bool
+	err = tx.QueryRowContext(ctx, find, scope.UserID, scope.ProjectID, topic).Scan(&memoryID, &manualOverride)
 	if errors.Is(err, sql.ErrNoRows) {
-		if !(draft.Activate || retainCandidate) || len(draft.Evidence) == 0 {
+		if !(draft.Activate || claim.Basis == "model") || len(draft.Evidence) == 0 {
 			return nil
 		}
 		// A manually configured rule for this topic has precedence.
@@ -55,22 +76,14 @@ func SaveAutomaticMemory(ctx context.Context, tx *sql.Tx, p memory.Principal, dr
 		}
 		return deleteMemory(ctx, tx, p, m.ID, "memory.automatic_source_deleted")
 	}
-	if m.Status != memory.Active && m.Status != memory.Stale && m.Status != memory.Candidate {
+	if manualOverride || m.Status != memory.Active && m.Status != memory.Stale && m.Status != memory.Candidate {
 		return nil
 	}
-	var editor string
-	if err := tx.QueryRowContext(ctx, `SELECT author FROM memory_revisions WHERE memory_id=? AND version=?`, m.ID, m.Version).Scan(&editor); err != nil {
+	if err := support.addFeedback(ctx, tx, m.ID); err != nil {
 		return err
 	}
-	if editor != p.ID {
-		return nil
-	}
-	status := memory.Stale
-	if draft.Activate {
-		status = memory.Active
-	} else if m.Status == memory.Candidate {
-		status = memory.Candidate
-	}
+	confidence, activate = support.score(scope)
+	status := automaticStatus(m.Status, activate)
 	if status == memory.Active && m.Status != memory.Active {
 		var existing string
 		err := tx.QueryRowContext(ctx, `SELECT id FROM memories WHERE user_id=? AND project_id IS ? AND scope_kind=? AND topic_key=? AND status='active'`,
@@ -82,16 +95,48 @@ func SaveAutomaticMemory(ctx context.Context, tx *sql.Tx, p memory.Principal, dr
 	if err := refreshAutomaticEvidence(ctx, tx, p, m.ID, draft.Evidence); err != nil {
 		return err
 	}
-	if m.Summary == draft.Summary && m.Status == status && m.Confidence == confidence &&
-		m.SuccessCount == success && m.FailureCount == failure {
+	if m.Summary == draft.Summary && m.Content == draft.Content && m.Status == status && m.Confidence == confidence &&
+		m.SuccessCount == support.successes && m.FailureCount == support.failures {
 		return nil
 	}
 	m.Summary, m.Content, m.Status = draft.Summary, draft.Content, status
-	m.Confidence, m.SuccessCount, m.FailureCount = confidence, success, failure
+	m.Confidence, m.SuccessCount, m.FailureCount = confidence, support.successes, support.failures
 	if err := validateMemory(m); err != nil {
 		return err
 	}
 	return saveChange(ctx, tx, p, &m, "Refreshed automatic learning evidence", "memory.auto_learn")
+}
+
+func automaticStatus(current string, activate bool) string {
+	if activate {
+		return memory.Active
+	}
+	if current == memory.Candidate {
+		return memory.Candidate
+	}
+	return memory.Stale
+}
+
+func scoreAutomaticFeedback(ctx context.Context, tx *sql.Tx, m *memory.Memory) (bool, error) {
+	var overridden bool
+	err := tx.QueryRowContext(ctx, `SELECT manual_override FROM automatic_memories WHERE memory_id=?`, m.ID).Scan(&overridden)
+	if errors.Is(err, sql.ErrNoRows) || overridden {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	support, err := readAutomaticEvidence(ctx, tx, m.Scope, m.TopicKey)
+	if err != nil {
+		return false, err
+	}
+	if err := support.addFeedback(ctx, tx, m.ID); err != nil {
+		return false, err
+	}
+	confidence, activate := support.score(m.Scope)
+	m.Confidence, m.SuccessCount, m.FailureCount = confidence, support.successes, support.failures
+	m.Status = automaticStatus(m.Status, activate)
+	return true, nil
 }
 
 func refreshAutomaticEvidence(ctx context.Context, tx *sql.Tx, p memory.Principal, id string, sources []memory.Evidence) error {

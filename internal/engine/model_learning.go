@@ -6,10 +6,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"regexp"
 	"strings"
 )
 
-const turnLearningPrompt = extractionPrompt + " Extract at most two durable, project-specific engineering practices stated by the user or tied to a cited test result. Use type lesson and operation new. Cite the exact observations supporting the practice. Skip ordinary tasks, responses, speculation, commands lacking a reusable rationale, and observations about personal preferences. Use a short canonical topic_key and one canonical sentence in summary; equivalent practices should use the same wording. An empty proposals array is valid."
+const turnLearningPrompt = extractionPrompt + " Extract at most two durable, project-specific engineering practices stated by the user or tied to a cited test result. Use type lesson and operation new. Use topic_key project-test-command when the user explicitly states the default test command and a successful test confirms it. Cite both observations. For a reusable multi-step workflow grounded in both user instructions and a successful test, type procedural is also allowed. Put the verified steps on separate lines in content. Cite the exact observations supporting the practice. Skip ordinary tasks, responses, speculation, commands lacking a reusable rationale, and observations about personal preferences. Use a short canonical topic_key and a canonical sentence in summary. An empty proposals array is valid."
+
+var projectTestCommand = regexp.MustCompile("(?i)^(?:the (?:default|project) test command is|(?:本项目|本仓库)(?:默认)?测试命令(?:是|为|[:：]))\\s*(.+?)\\s*[。.]?$")
+
+func canonicalTestCommand(command string) string {
+	command = strings.ToLower(strings.Join(strings.Fields(strings.Trim(strings.TrimSpace(command), "`'\"")), " "))
+	switch command {
+	case "npm run test", "pnpm run test", "yarn run test", "bun run test":
+		command = strings.Replace(command, " run test", " test", 1)
+	}
+	return command
+}
 
 func (s *Service) learnCompletedTurn(ctx context.Context, job Job, turn EventInput) (any, error) {
 	var processed int
@@ -18,6 +31,9 @@ func (s *Service) learnCompletedTurn(ctx context.Context, job Job, turn EventInp
 		return map[string]int{"learned_topics": 0}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if err := s.checkTurnLearning(ctx, job); err != nil {
 		return nil, err
 	}
 	sources, kinds, err := s.turnLearningSources(ctx, job, turn)
@@ -32,13 +48,7 @@ func (s *Service) learnCompletedTurn(ctx context.Context, job Job, turn EventInp
 	}
 	learned := 0
 	err = s.Store.Write(ctx, func(tx *sql.Tx) error {
-		// Revocation or source deletion can win while the model is running.
-		var current string
-		err := tx.QueryRowContext(ctx, `SELECT payload FROM ingest_events WHERE id=? AND owner_id=?`, job.eventID, job.actor.UserID).Scan(&current)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && current == "" {
-			return nil
-		}
-		if err != nil {
+		if err := s.checkTurnLearningTx(ctx, tx, job); err != nil {
 			return err
 		}
 		stamp, err := tx.ExecContext(ctx, `INSERT INTO automatic_model_turns(event_id) VALUES(?) ON CONFLICT DO NOTHING`, job.eventID)
@@ -150,14 +160,19 @@ func (s *Service) turnLearningSources(ctx context.Context, job Job, turn EventIn
 func validateTurnClaim(ctx context.Context, tx *sql.Tx, owner string, item proposal, kinds map[string]string) (learnedClaim, error) {
 	title, summary := strings.TrimSpace(item.Title), strings.TrimSpace(item.Summary)
 	topic := strings.ToLower(strings.Join(strings.Fields(item.TopicKey), " "))
-	if item.Operation != "new" || item.Type != "lesson" || item.TargetID != "" ||
+	if item.Operation != "new" || (item.Type != "lesson" && item.Type != "procedural") || item.TargetID != "" ||
 		title == "" || !useableClaimText(title) || len(title) > 240 ||
 		topic == "" || !reusableText(topic, 120) || !useableClaimText(summary) ||
 		len(item.EvidenceRefs) < 1 || len(item.EvidenceRefs) > 6 {
 		return learnedClaim{}, nil
 	}
 	seen := map[string]bool{}
-	anchored := false
+	var (
+		anchored, stated, tested  bool
+		testApplicability         map[string]string
+		defaultTest, verifiedTest string
+	)
+	defaultCommand := item.Type == "lesson" && topic == "project-test-command"
 	for _, id := range item.EvidenceRefs {
 		kind := kinds[id]
 		if kind == "" || seen[id] {
@@ -173,11 +188,64 @@ func validateTurnClaim(ctx context.Context, tx *sql.Tx, owner string, item propo
 			return learnedClaim{}, err
 		}
 		anchored = anchored || kind == "user_prompt" || kind == "test_result"
+		stated = stated || kind == "user_prompt"
+		if (item.Type == "procedural" || defaultCommand) && kind == "test_result" {
+			var event EventInput
+			if err := json.Unmarshal([]byte(payload), &event); err != nil {
+				return learnedClaim{}, err
+			}
+			claim, valid := exactRecalledTest(event)
+			if !valid || *event.ExitCode != 0 || tested && !maps.Equal(testApplicability, claim.Applicability) {
+				return learnedClaim{}, nil
+			}
+			command := canonicalTestCommand(event.ExactTestCommand)
+			if defaultCommand && tested && command != verifiedTest {
+				return learnedClaim{}, nil
+			}
+			verifiedTest = command
+			tested, testApplicability = true, claim.Applicability
+		}
+		if defaultCommand && kind == "user_prompt" {
+			var event EventInput
+			if err := json.Unmarshal([]byte(payload), &event); err != nil {
+				return learnedClaim{}, err
+			}
+			if match := projectTestCommand.FindStringSubmatch(strings.TrimSpace(event.Summary)); len(match) > 0 {
+				command := canonicalTestCommand(match[1])
+				if defaultTest != "" && defaultTest != command {
+					return learnedClaim{}, nil
+				}
+				defaultTest = command
+			}
+		}
 	}
 	if !anchored {
 		return learnedClaim{}, nil
 	}
 	canonical := strings.ToLower(strings.Join(strings.Fields(strings.TrimRight(summary, ".。!！")), " "))
+	if defaultCommand {
+		if defaultTest == "" || !tested || defaultTest != verifiedTest {
+			return learnedClaim{}, nil
+		}
+		claim := verifiedTestClaim(verifiedTest + " returned exit code 0")
+		claim.Topic = "auto:model:project-test-command:" + digest(testApplicability)
+		claim.Title = "项目默认测试命令"
+		claim.Summary = "此项目默认使用 `" + verifiedTest + "` 验证更改。"
+		claim.Basis, claim.Value = "model", verifiedTest
+		return claim, nil
+	}
+	if item.Type == "procedural" {
+		content := strings.TrimSpace(item.Content)
+		if !stated || !tested || !reusableText(content, 2048) || !strings.Contains(content, "\n") {
+			return learnedClaim{}, nil
+		}
+		steps := strings.Join(strings.Fields(content), " ")
+		if len(steps) > 420 {
+			return learnedClaim{}, nil
+		}
+		return learnedClaim{Topic: "auto:procedure:" + digest([]any{topic, canonical, steps, testApplicability}), Title: title,
+			Summary: summary, Content: content, Type: "procedural", Basis: "model", Applicability: testApplicability}, nil
+	}
 	// An exact normalized statement must recur in independent sessions. A
 	// model's shared title alone cannot combine different or contradictory advice.
 	return learnedClaim{Topic: "auto:model:" + digest([2]string{topic, canonical}), Title: title, Summary: summary, Basis: "model"}, nil

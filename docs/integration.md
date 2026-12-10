@@ -28,7 +28,7 @@ Gin 处理路由、认证和请求体上限。认证后，`/mcp` 调用 Go MCP S
 | `POST /v1/skills/{id}/versions/{version}/review`、`POST /v1/skills/{id}/publish`、`POST /v1/skills/{id}/rollback` | 审核、发布和回滚 |
 | `GET /v1/audit`、`POST /v1/backup` | 审计与服务端快照任务 |
 
-搜索参数为 `query`、`scope`、`limit` 和可选 `applicability`。从 `1.2.1` 起，`offset` 对排序后的候选分页，`has_more` 表示还有候选。上下文请求接受 `token_budget`，响应以 `reference_only` 标明信任级别，`degraded` 列出关闭、缺少当前索引或超时等原因。
+搜索参数为 `query`、`scope`、`limit` 和可选 `applicability`。`offset` 对排序后的候选分页，`has_more` 表示还有候选。从 `1.3.3` 起，搜索返回检索候选范围内的 `total`，会话记录、记忆、Skill 和任务列表也返回按当前筛选计算的 `total`。上下文请求接受 `token_budget`，响应以 `reference_only` 标明信任级别，`degraded` 列出关闭、缺少当前索引或超时等原因。
 
 首轮经验查询提交 `project_id`、`query` 和可用的 `applicability` 条件。内核校验项目授权，用 SQLite 查找相关的生效经验，并按权限使用当前用户的个人偏好和满足全部适用条件的通用经验。同一主题以项目经验优先。`items` 最多三条，包含 `id`、`revision`、`title` 和 `summary`。空查询或含凭据特征的查询返回空列表。
 
@@ -39,6 +39,10 @@ AiveOS 社区版 Hub 使用私有内核凭据。Runner 通过 Hub 会话和 Runn
 Hub 通过可信头部传入 `X-AiveMemory-Runner`、`X-AiveMemory-Provider` 和 `X-AiveMemory-Session`，用目录 ID 限定项目事件及经验召回。直连内核的受限 Runner profile 使用服务端配置的身份。重试复用事件幂等键，原始会话和回放由 Runner 原生运行时保存。
 
 从 `1.3.2` 起，`GET /v1/status` 返回 `automatic_capture`、`observations` 和 `automatic_learning`。Runner 在提交 `user_prompt`、`tool_activity` 和 `assistant_reply` 等事件前筛查内容，内核继续校验长度和敏感文本。采集结果可通过 `GET /v1/observations` 查看，`query`、`kind`、`project_id`、`runner_id`、`session_id` 可组合使用。默认启用自动学习，带证据的经验可自动生效，并在记忆详情保留来源和修订。关闭学习时仍可保存和查看会话记录。
+
+从 `1.3.3` 起，回合事件可携带原始发生时间 `occurred_at`。标记为 `historical` 且缺少可靠时间的导入仅保留会话记录。学习队列会保存待处理回合，并在模型或队列恢复后检查来源权限，再继续提炼。管理员可通过 `GET /v1/status` 的 `learning` 查看待处理、重试、失败和最近完成时间。
+
+`lesson_recall` 记录本次回合提供的经验版本。独立测试结果在命令、作用域、会话、回合、经验版本和适用环境均匹配时才计入该经验的验证。同一会话的重复结果不会重复计分。符合证据条件的短流程也可按经验召回。
 
 授权环境执行 Skill 评估，通过 HTTP 提交环境、结果、来源和内容摘要。人工审核和发布绑定同一 digest，AiveOS 通过 Runner 安装及启用。
 

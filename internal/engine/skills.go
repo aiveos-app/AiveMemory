@@ -148,15 +148,24 @@ func (s *Service) GetSkillVersion(ctx context.Context, p memory.Principal, id st
 }
 
 func (s *Service) ListSkills(ctx context.Context, p memory.Principal, scope memory.Scope, limit, offset int) ([]Skill, error) {
+	items, _, err := s.listSkills(ctx, p, scope, limit, offset, false)
+	return items, err
+}
+
+func (s *Service) ListSkillsWithTotal(ctx context.Context, p memory.Principal, scope memory.Scope, limit, offset int) ([]Skill, int, error) {
+	return s.listSkills(ctx, p, scope, limit, offset, true)
+}
+
+func (s *Service) listSkills(ctx context.Context, p memory.Principal, scope memory.Scope, limit, offset int, withTotal bool) ([]Skill, int, error) {
 	if !p.Can("skills:read") {
-		return nil, memory.ErrForbidden
+		return nil, 0, memory.ErrForbidden
 	}
 	query := "SELECT " + skillColumns + " FROM skills WHERE owner_id=?"
 	args := []any{p.UserID}
 	if scope.Kind != "" {
 		scope, err := scopeFor(p, scope)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		raw, _ := json.Marshal(scope)
 		query += " AND scope=?"
@@ -165,28 +174,28 @@ func (s *Service) ListSkills(ctx context.Context, p memory.Principal, scope memo
 	limit, offset = page(limit, offset)
 	rows, err := s.Store.Reader().QueryContext(ctx, query+" ORDER BY updated_at DESC,id DESC", args...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	result := make([]Skill, 0, limit)
+	var total int
 	for rows.Next() {
 		skill, err := scanSkill(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if !p.Allows(skill.Scope) {
 			continue
 		}
-		if offset > 0 {
-			offset--
-			continue
+		total++
+		if total > offset && len(result) < limit {
+			result = append(result, skill)
 		}
-		result = append(result, skill)
-		if len(result) >= limit {
+		if !withTotal && len(result) == limit {
 			break
 		}
 	}
-	return result, rows.Err()
+	return result, total, rows.Err()
 }
 
 func (s *Service) ProposeSkill(ctx context.Context, p memory.Principal, in SkillInput) (SkillVersion, error) {

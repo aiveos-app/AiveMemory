@@ -101,15 +101,11 @@ func (s *Service) enqueueTx(ctx context.Context, tx *sql.Tx, p memory.Principal,
 		return Job{}, err
 	}
 
-	maxQueued := s.QueueLimit
-	if maxQueued <= 0 {
-		maxQueued = 1000
-	}
-	var queued int
-	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE status IN ('queued','retry','running')").Scan(&queued); err != nil {
+	available, err := s.availableJobSlots(ctx, tx)
+	if err != nil {
 		return Job{}, err
 	}
-	if queued >= maxQueued {
+	if available <= 0 {
 		return Job{}, fmt.Errorf("%w: job queue is full", memory.ErrUnavailable)
 	}
 	now := store.Now().UnixMilli()
@@ -123,6 +119,16 @@ func (s *Service) enqueueTx(ctx context.Context, tx *sql.Tx, p memory.Principal,
 		return Job{}, err
 	}
 	return loadJob(ctx, tx, id)
+}
+
+func (s *Service) availableJobSlots(ctx context.Context, tx *sql.Tx) (int, error) {
+	maxQueued := s.QueueLimit
+	if maxQueued <= 0 {
+		maxQueued = 1000
+	}
+	var queued int
+	err := tx.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE status IN ('queued','retry','running')").Scan(&queued)
+	return maxQueued - queued, err
 }
 
 type rowQuery interface {
@@ -195,8 +201,17 @@ func page(limit, offset int) (int, int) {
 }
 
 func (s *Service) ListJobs(ctx context.Context, p memory.Principal, scope memory.Scope, limit, offset int) ([]Job, error) {
+	items, _, err := s.listJobs(ctx, p, scope, limit, offset, false)
+	return items, err
+}
+
+func (s *Service) ListJobsWithTotal(ctx context.Context, p memory.Principal, scope memory.Scope, limit, offset int) ([]Job, int, error) {
+	return s.listJobs(ctx, p, scope, limit, offset, true)
+}
+
+func (s *Service) listJobs(ctx context.Context, p memory.Principal, scope memory.Scope, limit, offset int, withTotal bool) ([]Job, int, error) {
 	if !jobReader(p) {
-		return nil, memory.ErrForbidden
+		return nil, 0, memory.ErrForbidden
 	}
 	limit, offset = page(limit, offset)
 	query := "SELECT " + jobColumns + " FROM jobs WHERE owner_id=?"
@@ -211,7 +226,7 @@ func (s *Service) ListJobs(ctx context.Context, p memory.Principal, scope memory
 		}
 		resolved, err := scopeFor(p, scope)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		raw, _ := json.Marshal(resolved)
 		query += " AND scope=?"
@@ -219,28 +234,28 @@ func (s *Service) ListJobs(ctx context.Context, p memory.Principal, scope memory
 	}
 	rows, err := s.Store.Reader().QueryContext(ctx, query+" ORDER BY created_at DESC,id DESC", args...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	out := make([]Job, 0, limit)
+	var total int
 	for rows.Next() {
 		job, err := scanJob(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if !visibleJob(p, job) {
 			continue
 		}
-		if offset > 0 {
-			offset--
-			continue
+		total++
+		if total > offset && len(out) < limit {
+			out = append(out, job)
 		}
-		out = append(out, job)
-		if len(out) == limit {
+		if !withTotal && len(out) == limit {
 			break
 		}
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
 }
 
 func (s *Service) CancelJob(ctx context.Context, p memory.Principal, id string) (Job, error) {
@@ -305,6 +320,11 @@ func (s *Service) claim(ctx context.Context, modelWorker bool) (Job, error) {
 			now.Add(leaseTime).UnixMilli(), store.NewID(), now.UnixMilli(), current.ID); err != nil {
 			return err
 		}
+		if current.eventID != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE automatic_model_requests SET last_attempt_at=? WHERE event_id=?`, now.UnixMilli(), current.eventID); err != nil {
+				return err
+			}
+		}
 		job, err = loadJob(ctx, tx, current.ID)
 		return err
 	})
@@ -337,6 +357,7 @@ func (s *Service) finish(ctx context.Context, job Job, result any, runErr error)
 			errorCode = "source_changed"
 		case errors.Is(runErr, memory.ErrUnavailable):
 			errorCode, eventStatus = "service_unavailable", "unavailable"
+			next = now.Add(modelRecoveryDelay(job.Attempt))
 		default:
 			errorCode = "execution_failed"
 			if errors.Is(runErr, context.DeadlineExceeded) {
@@ -345,6 +366,8 @@ func (s *Service) finish(ctx context.Context, job Job, result any, runErr error)
 			if job.Attempt < maxAttempts {
 				status, eventStatus = "retry", "queued"
 				next = now.Add(time.Duration(1<<job.Attempt) * time.Second)
+			} else {
+				next = now.Add(modelRecoveryDelay(job.Attempt))
 			}
 		}
 	}
@@ -397,6 +420,13 @@ func (s *Service) Run(ctx context.Context) error {
 		go func() {
 			defer wg.Done()
 			s.maintenanceLoop(ctx)
+		}()
+	}
+	if s.LearningEnabled && s.Model != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.recoverModelLearningLoop(ctx)
 		}()
 	}
 	wg.Wait()

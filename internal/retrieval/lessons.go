@@ -70,6 +70,18 @@ func (s *Service) ProjectLessons(ctx context.Context, p memory.Principal, q Less
 		return out, err
 	}
 	hits := result.Hits
+	procedures, err := s.search(ctx, p, Query{Query: query, Scope: scope, Type: "procedural", Limit: 3, Applicability: q.Applicability}, false)
+	if err != nil {
+		return out, err
+	}
+	if len(procedures.Hits) > 0 && len(hits) >= 2 {
+		// Keep room for a relevant workflow alongside the highest-ranked lesson.
+		prioritized := []Hit{hits[0], procedures.Hits[0]}
+		hits = append(prioritized, hits[1:]...)
+		hits = append(hits, procedures.Hits[1:]...)
+	} else {
+		hits = append(hits, procedures.Hits...)
+	}
 	userScope := memory.Scope{Kind: "user", UserID: p.UserID}
 	if p.Allows(userScope) {
 		userHits, err := s.userLessons(ctx, p, query, scope, userScope, q.Applicability)
@@ -93,6 +105,18 @@ func (s *Service) ProjectLessons(ctx context.Context, p memory.Principal, q Less
 		}
 		title := lessonExcerpt(hit.Title, 140)
 		summary := lessonExcerpt(hit.Summary, 280)
+		if hit.Type == "procedural" {
+			procedure, err := s.Store.Get(ctx, p, hit.ID)
+			if err != nil || procedure.Version != hit.Revision || procedure.Status != memory.Active {
+				continue
+			}
+			// Emit the complete workflow when it fits in the remaining context budget.
+			steps := strings.Join(strings.Fields(procedure.Content), " ")
+			if len(steps) > 420 {
+				continue
+			}
+			summary = steps
+		}
 		size := len(hit.ID) + len(title) + len(summary)
 		if title == "" || summary == "" || size > budget {
 			continue
