@@ -2,7 +2,7 @@
 
 **让 Agent 记住项目中已经验证过的经验。**
 
-[![CI](https://github.com/aidreamwin/AiveMemory/actions/workflows/go.yml/badge.svg)](https://github.com/aidreamwin/AiveMemory/actions/workflows/go.yml)
+[![CI](https://github.com/aiveos-app/AiveMemory/actions/workflows/go.yml/badge.svg)](https://github.com/aiveos-app/AiveMemory/actions/workflows/go.yml)
 [![Go 1.25+](https://img.shields.io/badge/go-1.25%2B-00ADD8.svg)](go.mod)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -23,16 +23,16 @@ AiveMemory 是本地优先、MIT 开源的 AI Agent 记忆服务。它让 Claude
 **Linux / macOS**
 
 ```sh
-curl -fsSL 'https://github.com/aidreamwin/AiveMemory/releases/latest/download/aivemem-install.sh' | sh
+curl -fsSL 'https://github.com/aiveos-app/AiveMemory/releases/latest/download/aivemem-install.sh' | sh
 ```
 
 **Windows 管理员 PowerShell**
 
 ```powershell
-& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/aidreamwin/AiveMemory/releases/latest/download/aivemem-install.ps1').RawContentStream.ToArray())))
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/aiveos-app/AiveMemory/releases/latest/download/aivemem-install.ps1').RawContentStream.ToArray())))
 ```
 
-[预发行版、升级和安装选项](docs/releases.md) · [GitHub Releases](https://github.com/aidreamwin/AiveMemory/releases)
+[预发行版、升级和安装选项](docs/releases.md) · [GitHub Releases](https://github.com/aiveos-app/AiveMemory/releases)
 
 ## 保存、审核并检索第一条记忆
 

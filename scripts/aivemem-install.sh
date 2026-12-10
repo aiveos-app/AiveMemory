@@ -115,7 +115,7 @@ download() {
     curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 180 --retry 2 "$@"
 }
 
-release_base=${AIVEMEM_RELEASE_BASE:-https://github.com/aidreamwin/AiveMemory}
+release_base=${AIVEMEM_RELEASE_BASE:-https://github.com/aiveos-app/AiveMemory}
 release_base=${release_base%/}
 case "$release_base" in
     https://*) ;;

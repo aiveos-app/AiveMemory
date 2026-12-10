@@ -167,11 +167,11 @@ jobs:
             channel_label=主分支预发行版
           fi
 
-          sed -e "s|https://github.com/aidreamwin/AiveMemory|$base|g" \
+          sed -e "s|https://github.com/aiveos-app/AiveMemory|$base|g" \
             -e "s|^default_tag=''$|default_tag='$default_tag'|" \
             -e "s|^default_version=''$|default_version='$default_version'|" \
             scripts/aivemem-install.sh > release/aivemem-install.sh
-          sed -e "s|https://github.com/aidreamwin/AiveMemory|$base|g" \
+          sed -e "s|https://github.com/aiveos-app/AiveMemory|$base|g" \
             -e "s|^[$]defaultTag = ''$|\$defaultTag = '$default_tag'|" \
             -e "s|^[$]defaultVersion = ''$|\$defaultVersion = '$default_version'|" \
             scripts/aivemem-install.ps1 > release/aivemem-install.ps1

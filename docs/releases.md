@@ -7,13 +7,13 @@
 **Linux / macOS**
 
 ```sh
-curl -fsSL 'https://github.com/aidreamwin/AiveMemory/releases/download/latest/aivemem-install.sh' | sh
+curl -fsSL 'https://github.com/aiveos-app/AiveMemory/releases/download/latest/aivemem-install.sh' | sh
 ```
 
 **Windows PowerShell**
 
 ```powershell
-& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/aidreamwin/AiveMemory/releases/download/latest/aivemem-install.ps1').RawContentStream.ToArray())))
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/aiveos-app/AiveMemory/releases/download/latest/aivemem-install.ps1').RawContentStream.ToArray())))
 ```
 
 用运行服务的账户安装。若已在终端启动 `aivemem serve`，先停止该进程。安装器匹配 AMD64 或 ARM64，校验 SHA-256，初始化配置和管理员凭据，启动服务并注册开机自启。
@@ -50,7 +50,7 @@ Linux 和 macOS 的默认安装目录不可写时，从可写目录运行安装�
 
 ## 手动安装与源码构建
 
-Windows 安装包为 ZIP，Linux 和 macOS 为 tar.gz。解压前核对 SHA-256。Linux 用 `sha256sum -c`，macOS 用 `shasum -a 256 -c`，Windows 用 `Get-FileHash -Algorithm SHA256`。解压后将程序加入 PATH，运行 `aivemem init --if-needed` 和 `aivemem serve`。 [GitHub Releases](https://github.com/aidreamwin/AiveMemory/releases)
+Windows 安装包为 ZIP，Linux 和 macOS 为 tar.gz。解压前核对 SHA-256。Linux 用 `sha256sum -c`，macOS 用 `shasum -a 256 -c`，Windows 用 `Get-FileHash -Algorithm SHA256`。解压后将程序加入 PATH，运行 `aivemem init --if-needed` 和 `aivemem serve`。 [GitHub Releases](https://github.com/aiveos-app/AiveMemory/releases)
 
 [从源码构建](../README.md#开发)
 

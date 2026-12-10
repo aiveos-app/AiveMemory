@@ -193,7 +193,7 @@ if ($env:AIVEMEM_NO_AUTOSTART -ne '1') {
 $repo = if ($env:AIVEMEM_RELEASE_BASE) {
     [uri] $env:AIVEMEM_RELEASE_BASE
 } else {
-    [uri] 'https://github.com/aidreamwin/AiveMemory'
+    [uri] 'https://github.com/aiveos-app/AiveMemory'
 }
 if (-not $repo.IsAbsoluteUri -or ($repo.Scheme -ne 'https' -and -not ($repo.Scheme -eq 'http' -and $repo.IsLoopback)) -or
     $repo.UserInfo -or $repo.Query -or $repo.Fragment) {
