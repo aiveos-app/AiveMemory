@@ -124,7 +124,7 @@ while [ "$#" -gt 0 ]; do
         *) exit 2 ;;
     esac
 done
-[ "$config" = "$AIVEMEM_CONFIG" ]
+[ "$config" = "${TEST_CONFIG:-$AIVEMEM_CONFIG}" ]
 case "$operation" in
     init)
         [ -e "$config" ] || printf 'config %s\n' "$app_version" > "$config" ;;
@@ -220,4 +220,43 @@ AIVEMEM_NO_AUTOSTART=1 TEST_TAG=v9.9.9 AIVEMEM_INSTALL_DIR="$scratch/stable/bin"
 [ "$("$scratch/stable/bin/aivemem" version)" = "aivemem 1.4.0" ]
 [ "$(cat "$scratch/stable-config.toml")" = "config 1.4.0" ]
 cmp "$TEST_SERVICE/before-manual" "$TEST_SERVICE/systemctl"
+
+nas_dir="$scratch/nas share's app"
+unavailable_home=$scratch/unavailable-home
+mkdir -p "$nas_dir"
+touch "$unavailable_home"
+(
+    cd "$nas_dir"
+    unset AIVEMEM_INSTALL_DIR AIVEMEM_CONFIG AIVEMEM_BACKUP_DIR XDG_CONFIG_HOME
+    export TEST_CONFIG="$nas_dir/config.toml"
+    env HOME="$unavailable_home" AIVEMEM_VERSION=v1.4.0 sh < "$installer" > "$scratch/nas-install.log"
+    [ "$(./bin/aivemem version)" = "aivemem 1.4.0" ]
+    [ "$(cat config.toml)" = "config 1.4.0" ]
+    grep -Fq " serve --config '" "$scratch/nas-install.log"
+    grep -Fq "share'\\''s app" "$scratch/nas-install.log"
+    env HOME="$unavailable_home" sh < "$preview_installer"
+    [ "$(./bin/aivemem version)" = "aivemem 1.5.0-preview.1" ]
+    [ "$(cat config.toml)" = "config 1.4.0" ]
+    set -- backups/*/memory.db
+    [ "$#" -eq 1 ]
+    cmp "$1" "$TEST_STATE"
+    if env HOME="$unavailable_home" AIVEMEM_INSTALL_DIR="$unavailable_home/bin" \
+        AIVEMEM_NO_AUTOSTART=1 AIVEMEM_VERSION=v1.4.0 sh < "$installer"; then
+        printf 'Expected an invalid explicit installation directory to fail.\n' >&2
+        exit 1
+    fi
+    [ "$(./bin/aivemem version)" = "aivemem 1.5.0-preview.1" ]
+)
+cmp "$TEST_SERVICE/before-manual" "$TEST_SERVICE/systemctl"
+
+(
+    unset AIVEMEM_INSTALL_DIR AIVEMEM_CONFIG AIVEMEM_BACKUP_DIR XDG_CONFIG_HOME
+    writable_home="$scratch/ordinary home"
+    export TEST_CONFIG="$writable_home/.config/aivemem/config.toml"
+    mkdir -p "$(dirname "$TEST_CONFIG")"
+    env HOME="$writable_home" AIVEMEM_VERSION=v1.4.0 sh < "$installer"
+    [ "$("$writable_home/.local/bin/aivemem" version)" = "aivemem 1.4.0" ]
+    [ "$(cat "$TEST_CONFIG")" = "config 1.4.0" ]
+    [ -f "$writable_home/.config/systemd/user/aivemem.service" ]
+)
 printf 'POSIX installer smoke passed.\n'

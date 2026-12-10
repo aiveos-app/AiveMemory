@@ -296,11 +296,15 @@ func TestRetrievalEvaluation(t *testing.T) {
 		case strings.HasPrefix(name, "bge-m3"):
 			endpoint.QueryPrefix = ""
 		}
+		client, err := modelhttp.New(endpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
 		cases = append(cases, struct {
 			name               string
 			embedder           retrieval.Embedder
 			none, rerank, real bool
-		}{name: name, embedder: modelhttp.New(endpoint), real: true})
+		}{name: name, embedder: client, real: true})
 	}
 	for _, mode := range cases {
 		t.Run(mode.name, func(t *testing.T) {

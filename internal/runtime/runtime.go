@@ -40,6 +40,18 @@ func Open(c config.Config, logger *slog.Logger) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
+	embedding, err := model.New(c.Embedding)
+	if err != nil {
+		return nil, fmt.Errorf("embedding: %w", err)
+	}
+	llm, err := model.New(c.LLM)
+	if err != nil {
+		return nil, fmt.Errorf("llm: %w", err)
+	}
+	rerank, err := model.New(c.Rerank)
+	if err != nil {
+		return nil, fmt.Errorf("rerank: %w", err)
+	}
 	db, err := store.Open(c.DBPath(), store.Options{WAL: c.Database.WAL, BusyTimeoutMS: c.Database.BusyTimeoutMS})
 	if err != nil {
 		return nil, err
@@ -60,13 +72,13 @@ func Open(c config.Config, logger *slog.Logger) (*Runtime, error) {
 	if c.Maintenance.Enabled {
 		r.Engine.MaintenanceInterval = time.Duration(c.Maintenance.IntervalHours) * time.Hour
 	}
-	if embedding := model.New(c.Embedding); embedding != nil {
+	if embedding != nil {
 		r.Retrieval.Embedding = embedding
 	}
-	if llm := model.New(c.LLM); llm != nil {
+	if llm != nil {
 		r.Engine.Model = llm
 	}
-	if rerank := model.New(c.Rerank); rerank != nil {
+	if rerank != nil {
 		r.Retrieval.Reranker = rerank
 	}
 	r.API = &api.API{Store: db, Engine: r.Engine, Retrieval: r.Retrieval, Auth: auth, Logger: logger, MaxBody: c.Server.MaxRequestBytes}

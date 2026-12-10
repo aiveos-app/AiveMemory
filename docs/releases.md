@@ -26,7 +26,17 @@ curl -fsSL 'https://github.com/aidreamwin/AiveMemory/releases/download/latest/ai
 
 Windows 安装器将程序目录加入用户 PATH。Linux 和 macOS 可按终端提示更新 PATH。用 `aivemem status` 检查服务。
 
-容器、无 systemd 的 NAS 或已有服务管理器可设置 `AIVEMEM_NO_AUTOSTART=1` 跳过自启配置。若 `$HOME` 不可写，在管道右侧的 `sh` 前设置 `AIVEMEM_INSTALL_DIR`、`AIVEMEM_CONFIG` 和 `AIVEMEM_BACKUP_DIR`，使用可写卷中的绝对路径。手动启动用 `aivemem serve`，自定义配置路径用 `--config`。
+Linux 和 macOS 的默认安装目录不可写时，从可写目录运行安装命令。程序、配置和备份默认放在当前目录的 `bin/`、`config.toml` 和 `backups/`，下次从同一目录升级。安装器会打印手动启动命令。
+
+也可用 `AIVEMEM_INSTALL_DIR`、`AIVEMEM_CONFIG` 和 `AIVEMEM_BACKUP_DIR` 指定路径。容器或已有服务管理器的环境可用 `AIVEMEM_NO_AUTOSTART=1` 跳过自启配置。
+
+## 配置
+
+运行 `aivemem configure` 打开配置菜单，也可以继续直接编辑 TOML。菜单提供 LLM、Embedding、重排、服务与学习设置，高级设置可逐项编辑其余 TOML 字段。
+
+已部署在 NAS 上时，以运行服务的账户在安装目录执行 `./bin/aivemem configure llm --config ./config.toml`。按提示填写自己的 OpenAI 兼容接口地址、模型名和 API Key。向导把密钥保存到私有文件，`config.toml` 记录 `api_key_file` 路径。可运行 `./bin/aivemem configure check --config ./config.toml` 测试模型，保存后重启现有服务。
+
+手动配置可在模型节中设置 `api_key_file`，相对路径以 TOML 文件所在目录为基准。若同时设置 `api_key_env`，服务优先读取该环境变量。
 
 ## 局域网访问
 
@@ -36,7 +46,7 @@ Windows 安装器将程序目录加入用户 PATH。Linux 和 macOS 可按终端
 
 以原安装用户重跑安装命令。换用另一渠道的命令可切换渠道，设置 `AIVEMEM_VERSION=v1.3.1` 可固定到已发布的版本。更换版本前，安装器为已有数据库生成 SQLite 快照和校验清单，随后重启由它管理的服务。 [备份与恢复](../README.md#运维)
 
-安装器将当前目录设为服务的工作目录。使用相对数据路径时，从原工作目录升级，或用 `AIVEMEM_DATA_DIR` 指定绝对路径。升级时沿用原安装的路径和 `AIVEMEM_LISTEN`。模型 API 密钥放在系统服务的运行环境中。
+安装器将当前目录设为服务的工作目录。使用相对数据路径时，从原工作目录升级，或用 `AIVEMEM_DATA_DIR` 指定绝对路径。升级时沿用原安装的路径和 `AIVEMEM_LISTEN`。
 
 ## 手动安装与源码构建
 

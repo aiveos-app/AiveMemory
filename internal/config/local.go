@@ -97,6 +97,35 @@ func ValidToken(token string) bool {
 }
 
 func ReadTokenFile(path string) (string, error) {
+	token, err := readPrivateCredential(path, 1024)
+	if err != nil {
+		return "", err
+	}
+	if !ValidToken(token) {
+		return "", fmt.Errorf("invalid credential in token file")
+	}
+	return token, nil
+}
+
+// APIKey reads the endpoint's environment variable or its private credential file.
+func (e Endpoint) APIKey() (string, error) {
+	if key := os.Getenv(e.APIKeyEnv); key != "" {
+		return key, nil
+	}
+	if e.APIKeyFile == "" {
+		return "", nil
+	}
+	key, err := readPrivateCredential(e.APIKeyFile, 8192)
+	if err != nil {
+		return "", err
+	}
+	if key == "" || strings.ContainsFunc(key, func(r rune) bool { return r < '!' || r > '~' }) {
+		return "", fmt.Errorf("invalid API key in credential file")
+	}
+	return key, nil
+}
+
+func readPrivateCredential(path string, limit int64) (string, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return "", err
@@ -113,15 +142,14 @@ func ReadTokenFile(path string) (string, error) {
 	if err != nil || !os.SameFile(info, opened) {
 		return "", fmt.Errorf("credential file changed while opening it")
 	}
-	body, err := io.ReadAll(io.LimitReader(file, 1025))
+	body, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil {
 		return "", err
 	}
-	token := strings.TrimRight(string(body), "\r\n")
-	if len(body) > 1024 || !ValidToken(token) {
-		return "", fmt.Errorf("invalid credential in token file")
+	if int64(len(body)) > limit {
+		return "", fmt.Errorf("credential file is too large")
 	}
-	return token, nil
+	return strings.TrimRight(string(body), "\r\n"), nil
 }
 
 func WritePrivateFile(path string, body []byte) error {

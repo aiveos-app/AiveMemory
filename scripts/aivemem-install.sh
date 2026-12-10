@@ -8,6 +8,10 @@ fail() {
     exit 1
 }
 
+shell_argument() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
 systemd_argument() {
     printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"]/\\&/g; s/%/%%/g')"
 }
@@ -99,25 +103,6 @@ for tool in curl tar awk; do
     command -v "$tool" >/dev/null 2>&1 || fail "Install $tool and try again."
 done
 
-if [ "${AIVEMEM_NO_AUTOSTART:-0}" != 1 ]; then
-    case "$platform" in
-        linux)
-            command -v systemctl >/dev/null && command -v loginctl >/dev/null ||
-                fail 'Boot startup requires systemd. Set AIVEMEM_NO_AUTOSTART=1 for a manual installation.'
-            config_home=${XDG_CONFIG_HOME:-${HOME:?Set HOME.}/.config}
-            ;;
-        darwin) config_home="${HOME:?Set HOME.}/Library/Application Support" ;;
-    esac
-    work_dir=$(pwd -P)
-    config_path=${AIVEMEM_CONFIG:-$config_home/aivemem/config.toml}
-    case "$config_path" in
-        /*) ;;
-        *) config_path=$work_dir/$config_path ;;
-    esac
-else
-    config_path=${AIVEMEM_CONFIG:-}
-fi
-
 if command -v sha256sum >/dev/null 2>&1; then
     sha256() { sha256sum < "$1"; }
 elif command -v shasum >/dev/null 2>&1; then
@@ -166,7 +151,41 @@ esac
 printf '%s\n' "$version" | awk '/^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$/ { valid=1 } END { exit !valid }' ||
     fail 'Use a version such as v1.3.0.'
 
-install_dir=${AIVEMEM_INSTALL_DIR:-${HOME:?Set HOME or AIVEMEM_INSTALL_DIR.}/.local/bin}
+work_dir=$(pwd -P)
+install_dir=${AIVEMEM_INSTALL_DIR:-}
+config_path=${AIVEMEM_CONFIG:-}
+backup_root=${AIVEMEM_BACKUP_DIR:-}
+skip_autostart=${AIVEMEM_NO_AUTOSTART:-0}
+if [ -z "$install_dir" ]; then
+    case "${HOME:-}" in
+        /*) install_dir=${HOME%/}/.local/bin ;;
+    esac
+    if [ -z "$install_dir" ] || ! { mkdir -p "$install_dir" && [ -w "$install_dir" ] && [ -x "$install_dir" ]; } 2>/dev/null; then
+        [ "$work_dir" != / ] || fail 'Run from a writable installation directory or set AIVEMEM_INSTALL_DIR.'
+        install_dir=$work_dir/bin
+        config_path=${config_path:-$work_dir/config.toml}
+        backup_root=${backup_root:-$work_dir/backups}
+        skip_autostart=1
+        printf 'The default install directory is unavailable. Installing in %s.\n' "$work_dir"
+    fi
+fi
+
+if [ "$skip_autostart" != 1 ]; then
+    case "$platform" in
+        linux)
+            command -v systemctl >/dev/null && command -v loginctl >/dev/null ||
+                fail 'Boot startup requires systemd. Set AIVEMEM_NO_AUTOSTART=1 for a manual installation.'
+            config_home=${XDG_CONFIG_HOME:-${HOME:?Set HOME.}/.config}
+            ;;
+        darwin) config_home="${HOME:?Set HOME.}/Library/Application Support" ;;
+    esac
+    config_path=${config_path:-$config_home/aivemem/config.toml}
+fi
+case "$config_path" in
+    ''|/*) ;;
+    *) config_path=$work_dir/$config_path ;;
+esac
+
 case "$install_dir" in
     /*) ;;
     *) fail 'AIVEMEM_INSTALL_DIR must be an absolute directory path.' ;;
@@ -224,7 +243,7 @@ fi
 if [ -e "$target" ] || [ -L "$target" ]; then
     installed_version=$("$target" version 2>/dev/null) || installed_version=
     if [ "$installed_version" != "aivemem $version" ]; then
-        backup_root=${AIVEMEM_BACKUP_DIR:-${HOME:?Set HOME or AIVEMEM_BACKUP_DIR.}/.local/share/aivemem/backups}
+        backup_root=${backup_root:-${HOME:?Set HOME or AIVEMEM_BACKUP_DIR.}/.local/share/aivemem/backups}
         case "$backup_root" in
             /*) ;;
             *) fail 'AIVEMEM_BACKUP_DIR must be an absolute directory path.' ;;
@@ -252,8 +271,15 @@ fi
 [ ! -d "$target" ] || fail "$target is a directory."
 mv -f "$staged_binary" "$target" || fail "Could not install $target."
 printf 'AiveMemory %s is installed at %s\n' "$version" "$target"
-if [ "${AIVEMEM_NO_AUTOSTART:-0}" = 1 ]; then
-    printf 'Start AiveMemory with "%s" serve.\n' "$target"
+if [ "$skip_autostart" = 1 ]; then
+    printf 'Run '
+    shell_argument "$target"
+    printf ' serve'
+    if [ -n "$config_path" ]; then
+        printf ' --config '
+        shell_argument "$config_path"
+    fi
+    printf '\n'
     printf 'Restart any running AiveMemory service to load the installed version.\n'
 else
     if [ -n "${AIVEMEM_DATA_DIR:-}" ]; then

@@ -31,3 +31,6 @@ func createPrivateFile(path string) (*os.File, error) {
 
 // Windows represents access control through the DACL, not POSIX permission bits.
 func privateFileMode(os.FileMode) bool { return true }
+
+// The replacement is created with the private DACL in createPrivateFile.
+func preserveConfigMode(string, os.FileInfo) error { return nil }

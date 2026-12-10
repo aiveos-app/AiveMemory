@@ -76,6 +76,7 @@ type Endpoint struct {
 	BatchSize      int    `toml:"batch_size"`
 	TimeoutMS      int    `toml:"timeout_ms"`
 	APIKeyEnv      string `toml:"api_key_env"`
+	APIKeyFile     string `toml:"api_key_file"`
 	AllowRemote    bool   `toml:"allow_remote"`
 	QueryPrefix    string `toml:"query_prefix"`
 	DocumentPrefix string `toml:"document_prefix"`
@@ -113,19 +114,29 @@ func Defaults() Config {
 	return c
 }
 
-func Load(path string) (Config, error) {
+// LoadFile reads the TOML settings over the built-in defaults.
+func LoadFile(path string) (Config, error) {
 	c := Defaults()
-	if path != "" {
-		file, err := os.Open(path)
-		if err != nil {
-			return c, err
-		}
-		defer file.Close()
-		if err := toml.NewDecoder(file).DisallowUnknownFields().Decode(&c); err != nil {
-			return c, err
-		}
-		if c.Auth.AdminTokenFile != "" && !filepath.IsAbs(c.Auth.AdminTokenFile) {
-			c.Auth.AdminTokenFile = filepath.Join(filepath.Dir(path), c.Auth.AdminTokenFile)
+	if path == "" {
+		return c, nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return c, err
+	}
+	defer file.Close()
+	err = toml.NewDecoder(file).DisallowUnknownFields().Decode(&c)
+	return c, err
+}
+
+func Load(path string) (Config, error) {
+	c, err := LoadFile(path)
+	if err != nil {
+		return c, err
+	}
+	for _, filename := range []*string{&c.Auth.AdminTokenFile, &c.Embedding.APIKeyFile, &c.LLM.APIKeyFile, &c.Rerank.APIKeyFile} {
+		if *filename != "" && !filepath.IsAbs(*filename) {
+			*filename = filepath.Join(filepath.Dir(path), *filename)
 		}
 	}
 	for name, target := range map[string]*string{

@@ -38,7 +38,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "aivemem <init|serve|connect|mcp|project|credential|status|search|context|show|remember|review|delete|jobs|backup|restore|export|doctor|version> [arguments] [options]")
+	fmt.Fprintln(os.Stderr, "aivemem <init|configure|serve|connect|mcp|project|credential|status|search|context|show|remember|review|delete|jobs|backup|restore|export|doctor|version> [arguments] [options]")
 	fmt.Fprintln(os.Stderr, "Use aivemem <command> --help for command options.")
 }
 
@@ -51,6 +51,9 @@ func run(ctx context.Context, args []string) error {
 	if command == "version" {
 		fmt.Println("aivemem " + buildinfo.Version)
 		return nil
+	}
+	if command == "configure" {
+		return runConfigure(ctx, args[1:], os.Stdin, os.Stdout)
 	}
 	if command == "connect" {
 		return runClaudeConnect(ctx, args[1:])

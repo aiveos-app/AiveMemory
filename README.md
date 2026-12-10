@@ -70,6 +70,8 @@ aivemem search --project demo --query "依赖锁文件"
 
 ## 配置
 
+运行 `aivemem configure` 交互配置服务和模型，也可直接编辑 TOML。 [配置向导](docs/releases.md#配置)
+
 配置优先级从高到低为 CLI、环境变量、TOML、默认值。启用或更换 Embedding 模型后运行 `aivemem jobs enqueue --type reindex --yes` 重建向量索引。索引未就绪时，服务会报告降级。 [配置示例](config.example.toml)
 
 ## 运维

@@ -12,23 +12,28 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aiveos-app/aivememory/internal/config"
 )
 
 type HTTP struct {
-	config config.Endpoint
-	client *http.Client
-	key    string
-	gate   chan struct{}
+	config    config.Endpoint
+	client    *http.Client
+	key       string
+	gate      chan struct{}
+	chatFlags atomic.Uint32
 }
 
-func New(c config.Endpoint) *HTTP {
+func New(c config.Endpoint) (*HTTP, error) {
 	if !c.Enabled {
-		return nil
+		return nil, nil
+	}
+	key, err := c.APIKey()
+	if err != nil {
+		return nil, err
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if !c.AllowRemote {
@@ -36,15 +41,19 @@ func New(c config.Endpoint) *HTTP {
 	}
 	transport.DialContext = (&net.Dialer{Timeout: 4 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	transport.MaxConnsPerHost = 4
-	return &HTTP{config: c, key: os.Getenv(c.APIKeyEnv), gate: make(chan struct{}, 2), client: &http.Client{
+	return &HTTP{config: c, key: key, gate: make(chan struct{}, 2), client: &http.Client{
 		Transport: transport, Timeout: time.Duration(c.TimeoutMS) * time.Millisecond,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	}}, nil
 }
 
-type statusError int
+type statusError struct {
+	status int
+	code   string
+	param  string
+}
 
-func (e statusError) Error() string { return fmt.Sprintf("model endpoint HTTP %d", int(e)) }
+func (e statusError) Error() string { return fmt.Sprintf("model endpoint HTTP %d", e.status) }
 
 func (h *HTTP) post(ctx context.Context, path string, value, result any) error {
 	select {
@@ -60,7 +69,7 @@ func (h *HTTP) post(ctx context.Context, path string, value, result any) error {
 	for attempt := 0; attempt < 2; attempt++ {
 		err = h.request(ctx, path, payload, result)
 		var status statusError
-		if err == nil || !errors.As(err, &status) || (status != 429 && status != 502 && status != 503 && status != 504) {
+		if err == nil || !errors.As(err, &status) || (status.status != 429 && status.status != 502 && status.status != 503 && status.status != 504) {
 			return err
 		}
 		if attempt == 0 {
@@ -94,7 +103,19 @@ func (h *HTTP) request(ctx context.Context, path string, payload []byte, result 
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
-		return statusError(res.StatusCode)
+		status := statusError{status: res.StatusCode}
+		if path == "/chat/completions" && res.StatusCode == http.StatusBadRequest {
+			var body struct {
+				Error struct {
+					Code  string `json:"code"`
+					Param string `json:"param"`
+				} `json:"error"`
+			}
+			if json.NewDecoder(io.LimitReader(res.Body, 16<<10)).Decode(&body) == nil {
+				status.code, status.param = body.Error.Code, body.Error.Param
+			}
+		}
+		return status
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, 8<<20+1))
 	if err != nil || len(body) > 8<<20 {
@@ -172,6 +193,11 @@ func (h *HTTP) Embed(ctx context.Context, input []string, query bool) ([][]float
 	return vectors, nil
 }
 
+const (
+	chatCompletionTokens uint32 = 1 << iota
+	chatDefaultTemperature
+)
+
 func (h *HTTP) Complete(ctx context.Context, system string, input, output any) error {
 	payload, err := json.Marshal(input)
 	if err != nil || len([]rune(string(payload))) > h.config.MaxRunes {
@@ -180,8 +206,7 @@ func (h *HTTP) Complete(ctx context.Context, system string, input, output any) e
 	req := map[string]any{
 		"model":           h.config.Model,
 		"response_format": map[string]string{"type": "json_object"},
-		"messages":        []map[string]string{{"role": "system", "content": system}, {"role": "user", "content": string(payload)}},
-		"temperature":     0, "max_tokens": 3000,
+		"messages":        []map[string]string{{"role": "system", "content": system + "\nReturn one JSON object."}, {"role": "user", "content": string(payload)}},
 	}
 	var res struct {
 		Choices []struct {
@@ -190,7 +215,7 @@ func (h *HTTP) Complete(ctx context.Context, system string, input, output any) e
 			} `json:"message"`
 		} `json:"choices"`
 	}
-	if err := h.post(ctx, "/chat/completions", req, &res); err != nil {
+	if err := h.chat(ctx, req, &res); err != nil {
 		return err
 	}
 	if len(res.Choices) != 1 || len(res.Choices[0].Message.Content) > 128<<10 {
@@ -203,6 +228,56 @@ func (h *HTTP) Complete(ctx context.Context, system string, input, output any) e
 	}
 	if decoder.Decode(new(any)) != io.EOF {
 		return fmt.Errorf("structured model response must contain one JSON value")
+	}
+	return nil
+}
+
+func (h *HTTP) chat(ctx context.Context, req map[string]any, result any) error {
+	flags := h.chatFlags.Load()
+	for {
+		if flags&chatCompletionTokens == 0 {
+			req["max_tokens"] = 3000
+		} else {
+			delete(req, "max_tokens")
+			req["max_completion_tokens"] = 3000
+		}
+		if flags&chatDefaultTemperature == 0 {
+			req["temperature"] = 0
+		} else {
+			delete(req, "temperature")
+		}
+		err := h.post(ctx, "/chat/completions", req, result)
+		var status statusError
+		if !errors.As(err, &status) || status.status != http.StatusBadRequest ||
+			(status.code != "unsupported_parameter" && status.code != "unsupported_value") {
+			return err
+		}
+		var next uint32
+		switch status.param {
+		case "max_tokens":
+			next = chatCompletionTokens
+		case "temperature":
+			next = chatDefaultTemperature
+		}
+		if next == 0 || flags&next != 0 {
+			return err
+		}
+		// Reuse the compatible request fields for this model's later calls.
+		h.chatFlags.Or(next)
+		flags |= next
+	}
+}
+
+// Probe checks that the endpoint can return a structured chat completion.
+func (h *HTTP) Probe(ctx context.Context) error {
+	var result struct {
+		OK bool `json:"ok"`
+	}
+	if err := h.Complete(ctx, `Reply with the JSON object {"ok":true}.`, "AiveMemory connection test", &result); err != nil {
+		return err
+	}
+	if !result.OK {
+		return fmt.Errorf("model probe did not return ok")
 	}
 	return nil
 }
