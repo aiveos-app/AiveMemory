@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  smoke:
+  test-and-build:
     strategy:
       fail-fast: false
       matrix:
@@ -120,8 +120,8 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: needs.smoke.outputs.release_version != ''
-    needs: smoke
+    if: needs.test-and-build.outputs.release_version != ''
+    needs: test-and-build
     runs-on: ubuntu-latest
     concurrency:
       group: publish-${{ github.repository }}
@@ -138,8 +138,8 @@ jobs:
       - name: Publish archives and checksums
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ needs.smoke.outputs.release_version }}
-          RELEASE_CHANNEL: ${{ needs.smoke.outputs.release_channel }}
+          RELEASE_VERSION: ${{ needs.test-and-build.outputs.release_version }}
+          RELEASE_CHANNEL: ${{ needs.test-and-build.outputs.release_channel }}
         shell: bash
         run: |
           set -euo pipefail

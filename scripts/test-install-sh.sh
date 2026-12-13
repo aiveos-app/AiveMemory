@@ -259,4 +259,4 @@ cmp "$TEST_SERVICE/before-manual" "$TEST_SERVICE/systemctl"
     [ "$(cat "$TEST_CONFIG")" = "config 1.4.0" ]
     [ -f "$writable_home/.config/systemd/user/aivemem.service" ]
 )
-printf 'POSIX installer smoke passed.\n'
+printf 'POSIX installer tests passed.\n'

@@ -47,12 +47,12 @@ listen = "127.0.0.1:$Port"
 data_dir = "./data"
 
 [[auth.profiles]]
-id = "synthetic-smoke-agent"
+id = "synthetic-test-agent"
 token_env = "AIVEMEM_TOKEN"
 capabilities = ["memory:read"]
-"@ | Set-Content -LiteralPath 'smoke.toml' -Encoding ascii
+"@ | Set-Content -LiteralPath 'test.toml' -Encoding ascii
     $log = Join-Path $sandbox.FullName 'runtime.log'
-    $process = Start-Process -FilePath $binaryPath -ArgumentList @('serve', '--config', 'smoke.toml') -WorkingDirectory $sandbox.FullName -WindowStyle Hidden -RedirectStandardError $log -PassThru
+    $process = Start-Process -FilePath $binaryPath -ArgumentList @('serve', '--config', 'test.toml') -WorkingDirectory $sandbox.FullName -WindowStyle Hidden -RedirectStandardError $log -PassThru
     $ready = $false
     for ($i = 0; $i -lt 40; $i++) {
         if ($process.HasExited) { throw "AiveMemory exited with $($process.ExitCode): $(Get-Content -LiteralPath $log -Raw)" }
@@ -71,11 +71,11 @@ capabilities = ["memory:read"]
         type = 'lesson'
         title = 'Verify dependency lock'
         content = 'Use the existing lock file to reproduce dependency installation.'
-        evidence = @(@{ kind = 'observation'; reference = 'smoke:checked-lockfile' })
+        evidence = @(@{ kind = 'observation'; reference = 'test:checked-lockfile' })
     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath 'draft.json' -Encoding ascii
     $draft = & $binaryPath remember --file draft.json | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $draft.status -ne 'candidate') { throw 'CLI candidate creation failed' }
-    $approved = & $binaryPath review $draft.id --revision $draft.version --reason 'Smoke verification' --yes | ConvertFrom-Json
+    $approved = & $binaryPath review $draft.id --revision $draft.version --reason 'CLI workflow test' --yes | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $approved.status -ne 'active') { throw 'CLI approval failed' }
     $search = & $binaryPath search --query 'dependency lock' | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or @($search.hits).Count -ne 1 -or $search.hits[0].id -ne $draft.id) { throw 'CLI search failed' }
@@ -92,7 +92,7 @@ capabilities = ["memory:read"]
         @{
             type = 'stdio'
             command = $binaryPath
-            args = @('mcp', '--config', (Join-Path $sandbox.FullName 'smoke.toml'))
+            args = @('mcp', '--config', (Join-Path $sandbox.FullName 'test.toml'))
         } | ConvertTo-Json -Compress | & claude mcp add-json --scope user memory-stdio -
         if ($LASTEXITCODE -ne 0) { throw 'Claude Code MCP configuration failed' }
         $output = & claude mcp list | Out-String

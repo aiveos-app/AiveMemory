@@ -13,12 +13,12 @@ go vet ./...
 最近一次全包覆盖率为 60.6%。Windows CLI 实测候选创建、审核、搜索、一致性快照、相对路径恢复和完整性检查。联调脚本在临时目录启动发行二进制并验证 CLI 和 MCP。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-agents.ps1 -Binary .\dist\aivemem-windows-amd64.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-cli-and-mcp.ps1 -Binary .\dist\aivemem-windows-amd64.exe
 ```
 
 ## 本机运行和发行
 
-在 Windows AMD64 上用 Go 1.26.5 构建和测试，完成 Windows、Linux、macOS 的 AMD64 与 ARM64 交叉构建。发行版使用 `CGO_ENABLED=0` 和 Gin 的 `nomsgpack` 标签，二进制和 SHA-256 位于 `dist/`。CI 在六种原生环境运行回归和版本检查。 [GitHub Actions 运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+在 Windows AMD64 上用 Go 1.26.5 构建和测试，完成 Windows、Linux、macOS 的 AMD64 与 ARM64 交叉构建。发行版使用 `CGO_ENABLED=0` 和 Gin 的 `nomsgpack` 标签，二进制和 SHA-256 位于 `dist/`。CI 按构建矩阵在各目标的原生运行器上执行测试、静态检查和构建，并验证二进制版本。 [GitHub Actions 运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
