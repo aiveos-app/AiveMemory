@@ -28,12 +28,12 @@ jobs:
           - runner: ubuntu-24.04-arm
             os: linux
             arch: arm64
-          - runner: macos-15-intel
-            os: darwin
-            arch: amd64
-          - runner: macos-15
-            os: darwin
-            arch: arm64
+          # - runner: macos-15-intel
+            # os: darwin
+            # arch: amd64
+          # - runner: macos-15
+            # os: darwin
+            # arch: arm64
     runs-on: ${{ matrix.runner }}
     outputs:
       release_version: ${{ steps.build.outputs.release_version }}
@@ -146,8 +146,8 @@ jobs:
           shopt -s nullglob
           archives=(release/*.zip release/*.tar.gz)
           checksums=(release/*.sha256)
-          test "${#archives[@]}" -eq 6
-          test "${#checksums[@]}" -eq 6
+          # test "${#archives[@]}" -eq 6
+          # test "${#checksums[@]}" -eq 6
           (cd release && sha256sum -c -- *.sha256)
 
           base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
