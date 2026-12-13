@@ -56,8 +56,8 @@ Windows 安装包为 ZIP，Linux 和 macOS 为 tar.gz。解压前核对 SHA-256�
 
 ## 发布
 
-推送 `main` 后，六个原生环境通过测试才会更新滚动预发行版 `latest`。安装脚本随构建更新，安装包保留当前和上一次构建，供正在安装的客户端使用。GitHub 的 Latest 指向最新正式发行版。
+推送 `main` 后，构建矩阵通过验证才会更新滚动预发行版 `latest`。安装脚本指向本次构建。发布页仅保留本次和上一次构建的安装包及校验文件。GitHub 的 Latest 指向最新正式发行版。
 
-推送与默认构建版本一致的版本标签发布正式版，例如 `v1.3.1`。两个渠道均提供六个平台的安装包、校验文件和两个安装脚本。 [构建版本](../internal/buildinfo/version.go) · [发布工作流](../.github/workflows/go.yml)
+每次修改同步更新构建版本，默认递增补丁版本。推送与构建版本一致的版本标签可发布正式版，例如 `v1.3.4`。两个渠道均为构建矩阵中的平台提供安装包和校验文件，并附带安装脚本。 [构建版本](../internal/buildinfo/version.go) · [发布工作流](../.github/workflows/go.yml)
 
 本地用 `scripts/build-release.ps1` 交叉构建，再在对应平台用 `scripts/package-release.ps1` 打包。

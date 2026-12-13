@@ -232,13 +232,30 @@ jobs:
           fi
 
           previous_version=
-          installer_id=$(gh api --paginate "repos/$repo/releases/$release_id/assets" \
-            --jq '.[] | select(.name == "aivemem-install.sh") | .id' | sed -n '1p')
-          if [[ -n "$installer_id" ]]; then
-            previous_version=$(gh api -H 'Accept: application/octet-stream' \
-              "repos/$repo/releases/assets/$installer_id" |
-              sed -n "s/^default_version='\([^']*\)'$/\1/p" | sed -n '1p')
+          if [[ -n "$state" && "$draft" != true ]]; then
+            published_notes=$(gh api "repos/$repo/releases/$release_id" --jq '.body // ""')
+            published_versions=$(sed -n 's/^<!-- aivemem-preview \(.*\) -->$/\1/p' <<< "$published_notes")
+            read -r published_version previous_version <<< "$published_versions"
+            if [[ -z "$published_version" ]]; then
+              # The notes still identify the published build if an earlier run replaced the installer.
+              published_version=$(sed -nE 's/^.* · 版本 `([0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+)` · 提交 .*$/\1/p' <<< "$published_notes")
+            fi
+            if [[ -z "$published_version" ]]; then
+              # Fall back to the installer if the legacy release notes were edited.
+              installer_id=$(gh api --paginate "repos/$repo/releases/$release_id/assets?per_page=100" \
+                --jq '.[] | select(.name == "aivemem-install.sh") | .id' | sed -n '1p')
+              if [[ -n "$installer_id" ]]; then
+                published_version=$(gh api -H 'Accept: application/octet-stream' \
+                  "repos/$repo/releases/assets/$installer_id" |
+                  sed -n "s/^default_version='\([^']*\)'$/\1/p" | sed -n '1p')
+              fi
+            fi
+            if [[ -n "$published_version" && "$published_version" != "$version" ]]; then
+              previous_version=$published_version
+            fi
           fi
+          # Keep the same previous version when a publication is retried.
+          printf '\n<!-- aivemem-preview %s%s -->\n' "$version" "${previous_version:+ $previous_version}" >> "$RUNNER_TEMP/release-notes.md"
 
           gh release upload latest --repo "$repo" --clobber "${archives[@]}" "${checksums[@]}"
           main_sha=$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)
@@ -248,20 +265,6 @@ jobs:
           fi
           gh release upload latest --repo "$repo" --clobber release/aivemem-install.sh release/aivemem-install.ps1
 
-          keep=" $version $previous_version "
-          gh api --paginate "repos/$repo/releases/$release_id/assets" --jq '.[] | [.name, .id] | @tsv' |
-            while IFS=$'\t' read -r name id; do
-              case "$name" in
-                aivemem-*.tar.gz|aivemem-*.zip|aivemem-*.tar.gz.sha256|aivemem-*.zip.sha256) ;;
-                *) continue ;;
-              esac
-              stem=${name%.sha256}
-              asset_version=$(printf '%s\n' "$stem" | sed -n 's/^aivemem-\(.*\)-\(linux\|darwin\|windows\)-\(amd64\|arm64\)\.\(tar\.gz\|zip\)$/\1/p')
-              [[ -n "$asset_version" ]] || continue
-              case "$keep" in *" $asset_version "*) continue ;; esac
-              gh api --method DELETE "repos/$repo/releases/assets/$id" --silent || true
-            done
-
           if gh api "repos/$repo/git/ref/tags/latest" --silent >/dev/null 2>&1; then
             gh api --method PATCH "repos/$repo/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true --silent
           else
@@ -269,3 +272,15 @@ jobs:
           fi
           gh release edit latest --repo "$repo" --title "Latest main build ($short_sha)" \
             --notes-file "$RUNNER_TEMP/release-notes.md" --draft=false --prerelease --latest=false
+
+          # Read every page before deleting assets so the pages do not shift during cleanup.
+          asset_rows=$(gh api --paginate "repos/$repo/releases/$release_id/assets?per_page=100" \
+            --jq '.[] | [.name, .id] | @tsv')
+          asset_pattern='^aivemem-(.+)-(linux|darwin|windows)-(amd64|arm64)\.(tar\.gz|zip)(\.sha256)?$'
+          while IFS=$'\t' read -r name id; do
+            [[ "$name" =~ $asset_pattern ]] || continue
+            asset_version=${BASH_REMATCH[1]}
+            if [[ "$asset_version" != "$version" && "$asset_version" != "$previous_version" ]]; then
+              gh api --method DELETE "repos/$repo/releases/assets/$id" --silent
+            fi
+          done <<< "$asset_rows"
