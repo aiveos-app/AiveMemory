@@ -35,7 +35,7 @@ func checkLessonRecall(ctx context.Context, tx *sql.Tx, p memory.Principal, in E
 	}
 	// A receipt identifies references offered to the provider and supplies no independent outcome evidence.
 	const query = `SELECT EXISTS(SELECT 1 FROM memories m JOIN memory_revisions r ON r.memory_id=m.id
-		WHERE m.id=? AND r.version=? AND m.user_id=? AND m.type IN ('lesson','procedural','preference')
+		WHERE m.id=? AND r.version=? AND m.user_id=? AND (m.type IN ('lesson','procedural','preference') OR (m.type='episodic' AND m.topic_key LIKE 'auto:handoff:%'))
 		AND ((m.scope_kind='project' AND m.project_id=?) OR m.scope_kind='user'))`
 	for _, ref := range in.LessonReferences {
 		var visible bool

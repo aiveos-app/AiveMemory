@@ -20,7 +20,7 @@ func RefreshAutomaticMemory(ctx context.Context, tx *sql.Tx, p memory.Principal,
 	memoryType := "lesson"
 	if claim.Basis == "personal" {
 		memoryType = "preference"
-	} else if claim.Type == "procedural" {
+	} else if claim.Type == "procedural" || claim.Type == "episodic" {
 		memoryType = claim.Type
 	}
 	content := claim.Content
@@ -32,12 +32,17 @@ func RefreshAutomaticMemory(ctx context.Context, tx *sql.Tx, p memory.Principal,
 		Summary: claim.Summary, Content: content, Evidence: support.sources,
 		Applicability: claim.Applicability, Activate: activate, Importance: 0.7,
 	}
+	if claim.Trigger != "" {
+		draft.Tags = []string{"trigger:" + claim.Trigger}
+	}
 	const find = `SELECT memory_id,manual_override FROM automatic_memories WHERE owner_id=? AND project_id=? AND topic=?`
 	var memoryID sql.NullString
 	var manualOverride bool
 	err = tx.QueryRowContext(ctx, find, scope.UserID, scope.ProjectID, topic).Scan(&memoryID, &manualOverride)
 	if errors.Is(err, sql.ErrNoRows) {
-		if !(draft.Activate || claim.Basis == "model") || len(draft.Evidence) == 0 {
+		candidate := (claim.Basis == "trace" && support.successes >= 2) || claim.Basis == "model" || claim.Basis == "habit" || claim.Basis == "recovery" || claim.Basis == "sequence" ||
+			(claim.Basis == "workflow" || claim.Basis == "test_result" && scope.Kind == "project") && support.successes > 0
+		if !(draft.Activate || candidate && confidence > 0) || len(draft.Evidence) == 0 {
 			return nil
 		}
 		// A manually configured rule for this topic has precedence.
@@ -84,6 +89,9 @@ func RefreshAutomaticMemory(ctx context.Context, tx *sql.Tx, p memory.Principal,
 	}
 	confidence, activate = support.score(scope)
 	status := automaticStatus(m.Status, activate)
+	if confidence == 0 {
+		status = memory.Stale
+	}
 	if status == memory.Active && m.Status != memory.Active {
 		var existing string
 		err := tx.QueryRowContext(ctx, `SELECT id FROM memories WHERE user_id=? AND project_id IS ? AND scope_kind=? AND topic_key=? AND status='active'`,

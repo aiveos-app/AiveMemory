@@ -124,6 +124,11 @@ func (a *API) Handler() *gin.Engine {
 	v1.GET("/status", a.status)
 	v1.POST("/events", a.ingest)
 	v1.GET("/observations", a.listObservations)
+	v1.POST("/learning/replay", bind(a.Engine.Replay, 202))
+	v1.POST("/learning/clusters", bind(a.Engine.Clusters, 200))
+	v1.POST("/learning/report", bind(a.Engine.LearningReport, 200))
+	v1.POST("/learning/export", bind(a.Engine.ExportPractices, 200))
+	v1.POST("/learning/import", bind(a.Engine.ImportPractices, 201))
 	v1.DELETE("/observations/:id", func(c *gin.Context) {
 		if err := a.Engine.DeleteObservation(c.Request.Context(), principal(c), c.Param("id")); err != nil {
 			fail(c, err)
@@ -217,6 +222,7 @@ func (a *API) Handler() *gin.Engine {
 	})
 	v1.POST("/skills/:id/versions/:version/evaluation", bindVersion(a.Engine.EvaluateSkill, 200))
 	v1.POST("/skills/:id/versions/:version/review", bindVersion(a.Engine.ReviewSkill, 200))
+	v1.POST("/skills/:id/capability", bindID(a.Engine.ExportCapability, 200))
 	v1.POST("/skills/:id/publish", bindID(a.Engine.PublishSkill, 200))
 	v1.POST("/skills/:id/rollback", bindID(a.Engine.RollbackSkill, 200))
 	v1.GET("/projects", paged(a.Store.Projects))

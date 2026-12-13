@@ -38,7 +38,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "aivemem <init|configure|serve|connect|mcp|project|credential|status|search|context|show|remember|review|delete|jobs|backup|restore|export|doctor|version> [arguments] [options]")
+	fmt.Fprintln(os.Stderr, "aivemem <init|configure|serve|connect|mcp|project|credential|learning|capability|status|search|context|show|remember|review|delete|jobs|backup|restore|export|doctor|version> [arguments] [options]")
 	fmt.Fprintln(os.Stderr, "Use aivemem <command> --help for command options.")
 }
 
@@ -100,10 +100,24 @@ func run(ctx context.Context, args []string) error {
 	case "search", "context":
 		query = fs.String("query", "", "search query")
 		project = fs.String("project", "", "authorized project ID")
+	case "capability":
+		output = fs.String("output", "", "new Markdown file for a published agent or command")
+		fs.Usage = func() {
+			fmt.Fprintln(fs.Output(), "Usage: aivemem capability SKILL_ID claude|opencode agent|command --output FILE")
+			fs.PrintDefaults()
+		}
+	case "learning":
+		project = fs.String("project", "", "project ID for report, replay, export or import")
+		input = fs.String("file", "", "input bundle for import")
+		output = fs.String("output", "", "new private bundle file for export")
+		fs.Usage = func() {
+			fmt.Fprintln(fs.Output(), "Usage: aivemem learning report | clusters | replay | export <memory IDs...> --output file | import --file file --project <id>")
+			fs.PrintDefaults()
+		}
 	case "remember":
 		input = fs.String("file", "", "JSON draft file")
 	case "review":
-		decision = fs.String("decision", "approve", "approve or reject")
+		decision = fs.String("decision", "approve", "approve, reject, or promote to user scope")
 		reason = fs.String("reason", "", "review reason")
 		revision = fs.Int64("revision", 0, "expected revision")
 		confirm = fs.Bool("yes", false, "confirm change")
@@ -234,6 +248,62 @@ func run(ctx context.Context, args []string) error {
 		return runProject(ctx, cl, positionals, *name, *id)
 	case "credential":
 		return runCredential(ctx, cl, positionals, *project, *name, *capabilities, *output)
+	case "capability":
+		if len(positionals) != 3 || !memory.ValidID(positionals[0]) || *output == "" {
+			return fmt.Errorf("expected SKILL_ID PROVIDER KIND --output FILE")
+		}
+		var artifact engine.Capability
+		if err := cl.Do(ctx, http.MethodPost, "/v1/skills/"+positionals[0]+"/capability", engine.CapabilityRequest{Provider: positionals[1], Kind: positionals[2]}, &artifact); err != nil {
+			return err
+		}
+		f, err := os.OpenFile(*output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return err
+		}
+		if _, err = f.WriteString(artifact.Content); err != nil {
+			_ = f.Close()
+			return err
+		}
+		if err = f.Close(); err != nil {
+			return err
+		}
+		return printJSON(map[string]any{"provider_path": artifact.Path, "version": artifact.Version, "digest": artifact.Digest})
+	case "learning":
+		if !memory.ValidID(*project) || len(positionals) == 0 {
+			return fmt.Errorf("learning requires an operation and --project")
+		}
+		method = http.MethodPost
+		path = "/v1/learning/" + positionals[0]
+		switch positionals[0] {
+		case "report", "clusters", "replay":
+			payload = engine.LearningProject{ProjectID: *project}
+		case "import":
+			var bundle engine.PracticeBundle
+			if err := readJSON(*input, &bundle); err != nil {
+				return err
+			}
+			bundle.ProjectID = *project
+			payload = bundle
+		case "export":
+			if *output == "" || len(positionals) < 2 {
+				return fmt.Errorf("export requires memory IDs and --output")
+			}
+			var bundle engine.PracticeBundle
+			if err := cl.Do(ctx, method, path, engine.ExportSelection{ProjectID: *project, IDs: positionals[1:]}, &bundle); err != nil {
+				return err
+			}
+			file, err := os.OpenFile(*output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+			if err != nil {
+				return err
+			}
+			if err := json.NewEncoder(file).Encode(bundle); err != nil {
+				_ = file.Close()
+				return err
+			}
+			return file.Close()
+		default:
+			return fmt.Errorf("unknown learning operation")
+		}
 	case "status":
 		path = "/v1/status"
 	case "search", "context":
@@ -253,7 +323,11 @@ func run(ctx context.Context, args []string) error {
 			if !*confirm || *revision < 1 || *reason == "" {
 				return fmt.Errorf("--yes, --revision and --reason are required")
 			}
-			method, path, payload = http.MethodPost, path+"/review", memory.Review{Version: *revision, Decision: *decision, Reason: *reason}
+			review := memory.Review{Version: *revision, Decision: *decision, Reason: *reason}
+			if *decision == "promote" {
+				review.TargetScope = &memory.Scope{Kind: "user"}
+			}
+			method, path, payload = http.MethodPost, path+"/review", review
 		case "delete":
 			if !*confirm || *revision < 1 {
 				return fmt.Errorf("--yes and --revision are required")

@@ -54,6 +54,11 @@ func (s *Service) scheduleMaintenance(ctx context.Context) error {
 	}
 	now := store.Now()
 	if err := s.Store.Write(ctx, func(tx *sql.Tx) error {
+		// Handoffs contain short excerpts. Drop them with their source turn,
+		// while retaining the independent evidence for durable practices.
+		if err := expireHandoffs(ctx, tx, p, now); err != nil {
+			return err
+		}
 		cleared, err := tx.ExecContext(ctx, "UPDATE ingest_events SET payload='',status=CASE WHEN status='recorded' THEN 'expired' ELSE status END WHERE owner_id=? AND expires_at<=? AND payload<>'' AND id NOT IN (SELECT event_id FROM jobs WHERE event_id IS NOT NULL AND status IN ('queued','retry','running'))",
 			p.UserID, now.UnixMilli())
 		if err != nil {
@@ -126,6 +131,11 @@ func (s *Service) consolidate(ctx context.Context, job Job) (any, error) {
 		input.Limit = s.maxMaintenance()
 	}
 	input.Limit = min(input.Limit, s.maxMaintenance())
+	if s.LearningEnabled && job.actor.Admin && job.Type == "consolidate" {
+		if err := s.ageLearning(ctx, job, input.Limit); err != nil {
+			return nil, err
+		}
+	}
 	params := scopeParams(job.Scope)
 	now := store.Now()
 	query := "SELECT id,version,status FROM memories WHERE " + scopePredicate +
@@ -251,7 +261,7 @@ func (s *Service) linkTopicCandidates(ctx context.Context, job Job, limit int, r
 
 func (s *Service) scheduleRecurringSkills(ctx context.Context, job Job, limit int) (int, error) {
 	// Group recurring lessons by the explicitly chosen topic prefix. Different versions of one fact alone are insufficient.
-	const query = "SELECT m.id,m.version,m.topic_key,m.title FROM memories m WHERE " + scopePredicate +
+	const query = "SELECT m.id,m.version,m.topic_key,m.title,m.applicability FROM memories m WHERE " + scopePredicate +
 		" AND status='active' AND type IN ('lesson','procedural') AND topic_key<>'' AND (valid_from IS NULL OR valid_from<=?) AND (valid_until IS NULL OR valid_until>?)" +
 		" AND EXISTS (SELECT 1 FROM memory_evidence e WHERE e.memory_id=m.id AND json_extract(e.payload,'$.trust')='verified') ORDER BY m.updated_at DESC,m.id LIMIT ?"
 	now := store.Now().Format(databaseTime)
@@ -260,17 +270,30 @@ func (s *Service) scheduleRecurringSkills(ctx context.Context, job Job, limit in
 		return 0, err
 	}
 	type group struct {
-		id, topic, title string
-		version          int64
+		id, topic, title, labels string
+		version                  int64
 	}
 	groups := make(map[string][]group)
 	for rows.Next() {
 		var item group
-		if err := rows.Scan(&item.id, &item.version, &item.topic, &item.title); err != nil {
+		if err := rows.Scan(&item.id, &item.version, &item.topic, &item.title, &item.labels); err != nil {
 			rows.Close()
 			return 0, err
 		}
 		prefix, _, _ := strings.Cut(item.topic, "/")
+		if strings.HasPrefix(item.topic, "auto:") {
+			switch {
+			case strings.HasPrefix(item.topic, "auto:trace:"):
+				prefix = "routine-" + digest(item.topic)[:12]
+			case strings.HasPrefix(item.topic, "auto:workflow:edit:"):
+				prefix = "verify-" + strings.TrimPrefix(item.topic, "auto:workflow:edit:")
+			case strings.HasPrefix(item.topic, "auto:test:"):
+				prefix = "verify-" + strings.TrimPrefix(item.topic, "auto:test:")
+			default:
+				continue
+			}
+			prefix += "-" + digest(item.labels)[:8]
+		}
 		if prefix == "" || prefix == item.topic {
 			continue
 		}
@@ -283,7 +306,7 @@ func (s *Service) scheduleRecurringSkills(ctx context.Context, job Job, limit in
 	rows.Close()
 	count := 0
 	for topic, items := range groups {
-		if len(items) < 2 || count >= limit {
+		if len(items) < 2 && !strings.HasPrefix(items[0].topic, "auto:trace:") || count >= limit {
 			continue
 		}
 		name := topicSlug(topic)
@@ -305,4 +328,68 @@ func (s *Service) scheduleRecurringSkills(ctx context.Context, job Job, limit in
 		count++
 	}
 	return count, nil
+}
+
+func (s *Service) ageLearning(ctx context.Context, job Job, limit int) error {
+	if job.Scope.Kind != "project" && job.Scope.Kind != "user" {
+		return nil
+	}
+	return s.Store.Write(ctx, func(tx *sql.Tx) error {
+		now := store.Now()
+		rows, err := tx.QueryContext(ctx, `SELECT a.topic FROM automatic_memories a JOIN memories m ON m.id=a.memory_id
+		WHERE a.owner_id=? AND a.project_id=? AND a.manual_override=0 AND m.status IN ('candidate','active')
+		AND a.checked_at<? AND a.topic NOT LIKE 'auto:preference:%' AND a.topic NOT LIKE 'auto:project:%'
+		ORDER BY a.checked_at,a.topic LIMIT ?`, job.Scope.UserID, job.Scope.ProjectID, now.Add(-24*time.Hour).UnixMilli(), limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var topics []string
+		for rows.Next() {
+			var topic string
+			if err := rows.Scan(&topic); err != nil {
+				return err
+			}
+			topics = append(topics, topic)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, topic := range topics {
+			if err := store.RefreshAutomaticMemory(ctx, tx, job.actor, job.Scope, topic); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE automatic_memories SET checked_at=? WHERE owner_id=? AND project_id=? AND topic=?", now.UnixMilli(), job.Scope.UserID, job.Scope.ProjectID, topic); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func expireHandoffs(ctx context.Context, tx *sql.Tx, p memory.Principal, now time.Time) error {
+	rows, err := tx.QueryContext(ctx, `DELETE FROM observation_learning_evidence WHERE owner_id=? AND topic LIKE 'auto:handoff:%'
+	 AND event_id IN (SELECT id FROM ingest_events WHERE owner_id=? AND expires_at<=?)
+	 RETURNING project_id,topic`, p.UserID, p.UserID, now.UnixMilli())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	keys := map[[2]string]bool{}
+	for rows.Next() {
+		var key [2]string
+		if err := rows.Scan(&key[0], &key[1]); err != nil {
+			return err
+		}
+		keys[key] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for key := range keys {
+		if err := store.RefreshAutomaticMemory(ctx, tx, p, memory.Scope{Kind: "project", UserID: p.UserID, ProjectID: key[0]}, key[1]); err != nil {
+			return err
+		}
+	}
+	return nil
 }

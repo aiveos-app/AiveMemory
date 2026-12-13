@@ -17,6 +17,10 @@ type Model interface {
 type Handler func(context.Context, memory.Principal, Job) (any, error)
 
 type Service struct {
+	Embedder interface {
+		Fingerprint() string
+		Dimension() int
+	}
 	Store                *store.Store
 	Model                Model
 	Callbacks            map[string]Handler
@@ -35,7 +39,14 @@ type Service struct {
 	modelGate chan struct{}
 }
 
+type Operation struct {
+	Tool   string `json:"tool"`
+	Action string `json:"action"`
+	Status string `json:"status"`
+}
+
 type EventInput struct {
+	Operation        *Operation        `json:"operation,omitempty"`
 	Scope            memory.Scope      `json:"scope"`
 	DirectoryID      string            `json:"directory_id,omitempty"`
 	Key              string            `json:"key,omitempty"`

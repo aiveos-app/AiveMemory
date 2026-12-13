@@ -13,9 +13,9 @@ import (
 )
 
 var (
-	replyPreference    = regexp.MustCompile(`(?i)^(?:(?:以后|今后|默认)(?:都|请|一律)?(?:用|使用)(中文|英文|英语)(?:回复|回答)|(?:always|by default) (?:reply|respond|answer) (?:to me )?in (chinese|english))(?:[。.！!]|$)`)
-	personalPreference = regexp.MustCompile(`(?i)^(?:我(?:偏好|习惯)|(?:i (?:prefer|always want)|my default is) )\s*(.+?)\s*[。.!！]?$`)
-	projectConvention  = regexp.MustCompile(`(?i)^(?:(?:本项目|本仓库|这个项目|这个仓库|当前项目)\s*(?:以后|今后|始终|统一|默认|必须|请)|in this (?:project|repository|repo)[, ]|(?:this|the) (?:project|repository|repo) (?:should|will|must) )\s*(.+?)\s*[。.!！]?$`)
+	replyPreference    = regexp.MustCompile(`(?i)^(?:(?:请)?(?:以后|今后|默认|始终)(?:都|请|一律|统一)*(?:用|使用)(中文|英文|英语)(?:回复|回答|交流|沟通)(?:我)?|(?:always|by default) (?:reply|respond|answer) (?:to me )?in (chinese|english))[。.！!]?$`)
+	personalPreference = regexp.MustCompile(`(?i)^(?:我(?:更)?(?:偏好|习惯)|(?:i (?:prefer|always want)|my default is) )\s*(.+?)\s*[。.!！]?$`)
+	projectConvention  = regexp.MustCompile(`(?i)^(?:(?:本项目|本仓库|这个项目|这个仓库|当前项目|当前仓库|我们项目)\s*(?:以后|今后|始终|统一|默认|必须|请|一律)|in this (?:project|repository|repo)[, ]|(?:this|the) (?:project|repository|repo) (?:should|will|must) )\s*(.+?)\s*[。.!！]?$`)
 	projectPackageTool = regexp.MustCompile(`(?i)^(?:(?:都|只|统一|请)?(?:用|使用|采用)\s*|(?:always |only )?(?:use|using) )(npm|pnpm|yarn|bun)(?:[。.!！]|$)`)
 	questionPhrase     = regexp.MustCompile(`(?i)^(?:是否|能否|能不能|可以|如果|能用|有没有|请问|could\b|can\b|should\b|would\b|how\b|what\b|if\b)|(?:吗|么|呢|[?？])$`)
 )
@@ -76,9 +76,23 @@ func identifyClaim(in EventInput) (learnedClaim, bool) {
 	if in.Kind != "user_prompt" && in.Kind != "decision" && in.Kind != "correction" {
 		return learnedClaim{}, false
 	}
-	line := strings.TrimSpace(in.Summary)
-	if strings.ContainsAny(line, "?？\r\n") || strings.HasSuffix(line, "吗。") {
+	claims := statementClaims(in.Summary)
+	if len(claims) == 0 {
 		return learnedClaim{}, false
+	}
+	return claims[0], true
+}
+
+func packageClaim(tool string) learnedClaim {
+	tool = strings.ToLower(tool)
+	return learnedClaim{Topic: "auto:project:package-manager", Title: "项目约定", Basis: "project", Value: tool, Summary: "此仓库使用 `" + tool + "` 管理依赖。"}
+}
+
+func statementClaim(line string) (learnedClaim, bool) {
+	for i, rule := range []*regexp.Regexp{packageCorrection, packageInstead} {
+		if m := rule.FindStringSubmatch(line); m != nil && !strings.EqualFold(m[1], m[2]) {
+			return packageClaim(m[1+i]), true
+		}
 	}
 	if match := replyPreference.FindStringSubmatch(line); len(match) != 0 {
 		language := "英语"
@@ -93,8 +107,7 @@ func identifyClaim(in EventInput) (learnedClaim, bool) {
 		if !questionPhrase.MatchString(text) && useableClaimText(text) {
 			topic := "auto:project:" + digest(strings.ToLower(text))
 			if tool := projectPackageTool.FindStringSubmatch(text); len(tool) != 0 {
-				topic = "auto:project:package-manager"
-				text = "此仓库使用 `" + strings.ToLower(tool[1]) + "` 管理依赖。"
+				return packageClaim(tool[1]), true
 			}
 			return learnedClaim{Topic: topic, Title: "项目约定", Summary: text, Basis: "project"}, true
 		}
@@ -118,18 +131,43 @@ func learnFromObservation(ctx context.Context, tx *sql.Tx, p memory.Principal, e
 	if err := learnRecalledTestOutcome(ctx, tx, p, eventID, in); err != nil {
 		return err
 	}
+	if in.Scope.Kind == "project" && (in.Kind == "user_prompt" || in.Kind == "decision" || in.Kind == "correction") {
+		for _, claim := range statementClaims(in.Summary) {
+			if err := recordClaim(ctx, tx, p, eventID, in, claim, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	claim, supported := identifyClaim(in)
 	if claim.Topic == "" {
 		return nil
 	}
+	if err := recordClaim(ctx, tx, p, eventID, in, claim, supported); err != nil {
+		return err
+	}
+	return learnEditWorkflow(ctx, tx, p, eventID, in, claim, supported)
+}
+
+func recordClaim(ctx context.Context, tx *sql.Tx, p memory.Principal, eventID string, in EventInput, claim learnedClaim, supported bool, sources ...string) error {
 	sessionKey := digest([3]string{p.RunnerID, in.ProviderID, in.SessionID})
+	claim.Trigger = practiceTrigger(claim.Topic, claim.Summary)
 	details, err := json.Marshal(claim)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO observation_learning_evidence(event_id,owner_id,project_id,topic,session_key,outcome,claim)
-		VALUES(?,?,?,?,?,?,?)`, eventID, p.UserID, in.Scope.ProjectID, claim.Topic, sessionKey, supported, string(details)); err != nil {
+	result, err := tx.ExecContext(ctx, `INSERT INTO observation_learning_evidence(event_id,owner_id,project_id,topic,session_key,outcome,claim)
+		VALUES(?,?,?,?,?,?,?) ON CONFLICT(event_id,topic) DO NOTHING`, eventID, p.UserID, in.Scope.ProjectID, claim.Topic, sessionKey, supported, string(details))
+	if err != nil {
 		return err
+	}
+	if count, err := result.RowsAffected(); err != nil || count == 0 {
+		return err
+	}
+	for _, source := range sources {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO observation_learning_sources(event_id,topic,source_id) VALUES(?,?,?) ON CONFLICT DO NOTHING", eventID, claim.Topic, source); err != nil {
+			return err
+		}
 	}
 	return refreshObservationLearning(ctx, tx, p.UserID, in.Scope.ProjectID, claim)
 }

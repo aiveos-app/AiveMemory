@@ -404,7 +404,18 @@ func TestSkillDigestReviewRollbackAndSourceDeletion(t *testing.T) {
 		}
 	}
 
+	if _, err := s.ExportCapability(ctx, admin, v1.SkillID, CapabilityRequest{"claude", "agent"}); !errors.Is(err, memory.ErrNotFound) {
+		t.Fatalf("draft exported: %v", err)
+	}
 	evaluateAndPublish(v1)
+	for _, provider := range []string{"claude", "opencode"} {
+		for _, kind := range []string{"agent", "command"} {
+			artifact, err := s.ExportCapability(ctx, admin, v1.SkillID, CapabilityRequest{provider, kind})
+			if err != nil || artifact.Content != v1.Files["assets/"+provider+"-"+kind+".md"] || artifact.Digest != v1.Digest || !strings.Contains(artifact.Content, "Run the release checks") {
+				t.Fatalf("artifact: %+v %v", artifact, err)
+			}
+		}
+	}
 	in.Files = v1.Files
 	in.Files["SKILL.md"] += "\nRecord the target architecture in the release report.\n"
 	in.ExistingID = v1.SkillID

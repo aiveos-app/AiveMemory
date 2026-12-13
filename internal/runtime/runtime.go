@@ -75,6 +75,7 @@ func Open(c config.Config, logger *slog.Logger) (*Runtime, error) {
 	}
 	if embedding != nil {
 		r.Retrieval.Embedding = embedding
+		r.Engine.Embedder = embedding
 	}
 	if llm != nil {
 		r.Engine.Model = llm

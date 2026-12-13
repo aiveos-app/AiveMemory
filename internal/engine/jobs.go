@@ -415,6 +415,13 @@ func (s *Service) Run(ctx context.Context) error {
 		defer wg.Done()
 		s.worker(ctx, true)
 	}()
+	if s.LearningEnabled && s.MaintenancePrincipal.Admin {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.observerLoop(ctx)
+		}()
+	}
 	if s.MaintenancePrincipal.Can("jobs:write") {
 		wg.Add(1)
 		go func() {

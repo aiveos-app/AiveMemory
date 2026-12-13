@@ -55,6 +55,23 @@ func TestObservationAPIUsesProjectScopeAndReportsPagination(t *testing.T) {
 		Auth:   &Auth{credentials: []credential{{sha256.Sum256([]byte(ownerKey)), owner}, {sha256.Sum256([]byte(projectKey)), projectToken}}},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), MaxBody: 4096}
 	handler := a.Handler()
+	service.LearningEnabled = true
+	for _, tc := range []struct {
+		op, token string
+		code      int
+	}{{"report", ownerKey, 200}, {"replay", ownerKey, 202}, {"report", projectKey, 404}, {"replay", projectKey, 404}} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/v1/learning/"+tc.op, strings.NewReader(`{"project_id":"project-a"}`))
+		r.Header.Set("Authorization", "Bearer "+tc.token)
+		r.Header.Set("Content-Type", "application/json")
+		handler.ServeHTTP(w, r)
+		if w.Code != tc.code {
+			t.Fatalf("learning %s: %d %s", tc.op, w.Code, w.Body)
+		}
+		if tc.op == "replay" && tc.code == 202 && !strings.Contains(w.Body.String(), `"queued":0`) {
+			t.Fatalf("disabled collection was replayed: %s", w.Body)
+		}
+	}
 	request := func(method, url, token string, status int) []byte {
 		t.Helper()
 		w := httptest.NewRecorder()

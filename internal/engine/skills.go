@@ -289,10 +289,20 @@ func (s *Service) proposeSkill(ctx context.Context, p memory.Principal, in Skill
 			return SkillVersion{}, fmt.Errorf("%w: skill source lacks verified evidence", memory.ErrInvalid)
 		}
 		sources = append(sources, SkillSource{MemoryID: id, Version: record.Version})
-		records = append(records, modelSource{ID: id, Kind: record.Type, Title: record.Title, Summary: record.Summary,
+		records = append(records, modelSource{ID: id, Kind: record.Type, SuccessCount: record.SuccessCount, Title: record.Title, Summary: record.Summary,
 			Content: record.Content, Applicability: record.Applicability})
 	}
-	if !explicit && (len(sources) < 2 || len(proofs) < 2) {
+	// A mined sequence already represents three independent sessions.
+	recurring := false
+	if !explicit && len(sources) == 1 && records[0].SuccessCount >= 3 && records[0].Kind == "procedural" {
+		if err := s.Store.Reader().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM automatic_memories a
+		 JOIN observation_learning_evidence e ON e.owner_id=a.owner_id AND e.project_id=a.project_id AND e.topic=a.topic
+		 WHERE a.memory_id=? AND a.manual_override=0 AND a.topic LIKE 'auto:trace:%' AND e.outcome=1
+		 GROUP BY a.memory_id HAVING count(DISTINCT e.session_key)>=3)`, sources[0].MemoryID).Scan(&recurring); err != nil {
+			return SkillVersion{}, err
+		}
+	}
+	if !explicit && (len(sources) < 2 && !recurring || len(proofs) < 2) {
 		return SkillVersion{}, fmt.Errorf("%w: recurring workflow requires independent verified evidence", memory.ErrInvalid)
 	}
 
@@ -318,6 +328,11 @@ func (s *Service) proposeSkill(ctx context.Context, p memory.Principal, in Skill
 			in.Files = out.Files
 		} else {
 			in.Files = draftFromVerifiedSources(in, records)
+		}
+		if in.Files != nil {
+			for path, content := range capabilityFiles(in.Name, in.Description, records) {
+				in.Files[path] = content
+			}
 		}
 	}
 	if err := validateSkillFiles(in.Name, in.Description, in.Files, explicit && p.Can("skills:review")); err != nil {
